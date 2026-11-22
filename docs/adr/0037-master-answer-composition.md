@@ -95,3 +95,19 @@ fact limit fills. The decision above is refined as follows:
    understandable question part, preservation of negation, uncertainty
    and temporal meaning, and absence of new subjects, reactions or action
    results are composition requirements.
+
+## Local implementation slice 2026-11-22 — shared publication
+
+Reuse the existing deterministic Master response composer and saved MasterTurn
+envelope for executed actions, bounded question readings and mixed turns.
+Operate on the authorized parts, not on place names: the terminal action result
+comes from the selected event presentation, and a rejected optional part
+cannot erase that result or an independent answer. A mixed response with no
+complete fact set is published as-is, without attaching action-only prose.
+
+An addressed multi-part NPC reply requires exact, independently grounded
+question parts, facts from the bound speaker or explicit gaps. A targetless
+question wrapper may use the latest confirmed addressee only if their stable
+identity is still present. No new domain rule, canonical event or database
+schema is needed for this slice. New action kinds still need their own authored
+rules and presentation; no scene-specific branch is required in publication.

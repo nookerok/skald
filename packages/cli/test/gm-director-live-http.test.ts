@@ -431,6 +431,162 @@ describe("P3 Director production path", () => {
     } finally { store.close(); }
   });
 
+  it("continues the confirmed Archivist with two pronoun questions after SQLite restart", async () => {
+    let decision: unknown;
+    const { router, chat } = routerFor(() => decision);
+    const { path, runtime, store: initialStore } = await fresh(router, "riverwatch_city_arrival", undefined, [], "keeper");
+    let store: typeof initialStore | null = initialStore;
+    try {
+      const beforeEvents = initialStore.loadEvents(WORLD);
+      const beforeTime = runtime.projection.getSnapshot().time;
+      const initialScene = buildMasterTurnSceneContext(runtime.bus.query(), runtime.projection.getSnapshot());
+      const archivist = initialScene.context.knownPeople.find((person) => person.label.includes("Архивист"));
+      expect(archivist).toBeDefined();
+      decision = {
+        schemaVersion: 2, addressee: { kind: "npc", handle: stableActorHandle(archivist!.observerRef) },
+        kind: "conversation", response: { segments: [{ kind: "social", act: "greeting" }] },
+      };
+      const greeting = parse(await handleWorldCommand(runtime, {
+        input: "Привет, Архивист", idempotencyKey: "archivist-greeting",
+      }));
+      expect(greeting.status).toBe("conversation");
+      expect(greeting.masterTurn.deterministicText).toContain("Архивист Речного Стража:");
+      expect(initialStore.listConversationTurns(WORLD)).toHaveLength(1);
+      expect(initialStore.loadEvents(WORLD)).toEqual(beforeEvents);
+      expect(runtime.projection.getSnapshot().time).toBe(beforeTime);
+      expect(chat).toHaveBeenCalledTimes(1);
+
+      initialStore.close();
+      store = null;
+      const reopened = createMultiWorldStore(path);
+      store = reopened;
+      const directorRows: Array<{ readonly outcome?: string; readonly schemaValid?: boolean }> = [];
+      const restarted = await new WorldRuntimeManager(reopened, router, (row) => {
+        if (row.category === "gm_director") directorRows.push(row);
+      }).get(WORLD);
+      const people = buildMasterTurnSceneContext(restarted.bus.query(), restarted.projection.getSnapshot()).context.knownPeople;
+      const currentArchivist = people.find((person) => person.label.includes("Архивист"));
+      const keeper = people.find((person) => person.label.includes("Смотритель"));
+      expect(currentArchivist).toBeDefined();
+      expect(keeper).toBeDefined();
+      const replyFor = (person: NonNullable<typeof currentArchivist>) => {
+        const handle = stableActorHandle(person.observerRef);
+        return {
+          schemaVersion: 2, addressee: { kind: "npc", handle }, kind: "conversation",
+          questionPlan: {
+            subjects: [{ id: "s", surface: "он", kind: "entity", observerRef: handle }],
+            parts: [
+              { id: "p1", subjectRefs: ["s"], aspect: "observed_reaction", time: "current", purpose: "describe" },
+              { id: "p2", subjectRefs: ["s"], aspect: "known_event", time: "past", purpose: "recall" },
+            ],
+            fragments: [
+              { partId: "p1", text: "как у него дела" },
+              { partId: "p2", text: "что он ел сегодня" },
+            ],
+          },
+          response: { segments: [
+            { kind: "social", act: "no_knowledge", partId: "p1" },
+            { kind: "social", act: "no_knowledge", partId: "p2" },
+          ] },
+        };
+      };
+      const request = { input: "Спрашиваю, как у него дела и что он ел сегодня?", idempotencyKey: "archivist-two-questions" };
+      decision = replyFor(currentArchivist!);
+      const reply = parse(await handleWorldCommand(restarted, request));
+      expect(reply.status, JSON.stringify(reply)).toBe("conversation");
+      expect(reply.masterTurn.deterministicText).toMatch(/^Архивист Речного Стража:/u);
+      expect(reply.masterTurn.deterministicText.match(/Об этом я не могу сказать ничего определённого\./gu)).toHaveLength(2);
+      expect(reply.conversationTurn).toMatchObject({ responseKind: "speech_reaction", worldTimeBefore: beforeTime, worldTimeAfter: beforeTime });
+      expect(reopened.listConversationTurns(WORLD)).toHaveLength(2);
+      expect(chat).toHaveBeenCalledTimes(2);
+      expect(parse(await handleWorldCommand(restarted, request))).toEqual({ ...reply, replayed: true });
+      expect(reopened.listConversationTurns(WORLD)).toHaveLength(2);
+      expect(chat).toHaveBeenCalledTimes(2);
+
+      // The other NPC is present and the alternative reply is schema-valid.
+      // Only the persisted, current-scene interlocutor can answer.
+      decision = replyFor(keeper!);
+      const wrong = parse(await handleWorldCommand(restarted, { ...request, idempotencyKey: "archivist-wrong-speaker" }));
+      expect(wrong.status).toBe("clarification");
+      expect(JSON.stringify(wrong)).not.toContain("Смотритель речных ворот:");
+      expect(directorRows.at(-1)).toMatchObject({ schemaValid: true, outcome: "fallback" });
+      expect(reopened.listConversationTurns(WORLD)).toHaveLength(3);
+      expect(chat).toHaveBeenCalledTimes(3);
+      expect(restarted.projection.getSnapshot().time).toBe(beforeTime);
+      expect(reopened.loadEvents(WORLD)).toEqual(beforeEvents);
+      expect(JSON.stringify(reply)).not.toMatch(/person_|contact:|targetRef|internalId|locationId|observerRef/iu);
+    } finally { store?.close(); }
+  });
+
+  it.each(["two-parts", "no-plan", "one-fragment"] as const)(
+    "keeps the gatekeeper's comma-joined questions separate (%s)",
+    async (shape) => {
+      let decision: unknown;
+      const { router, chat } = routerFor(() => decision);
+      const { store, runtime, manager } = await fresh(router, "riverwatch_city_arrival", undefined, [], "keeper");
+      try {
+        const world = runtime.projection.getSnapshot();
+        const scene = buildMasterTurnSceneContext(runtime.bus.query(), world);
+        const keeper = scene.context.knownPeople.find((person) => person.label.includes("Смотритель"));
+        expect(keeper).toBeDefined();
+        const handle = stableActorHandle(keeper!.observerRef);
+        const bundle = buildGmContext({ scene: scene.context, conversation: EMPTY_MASTER_CONVERSATION,
+          sceneReferences: scene.references, npcDossiers: world.npcDossiers });
+        const fact = bundle.context.npcFacts.find((entry) => entry.subjectHandle === handle && entry.text.includes("журнал проходов"));
+        expect(fact).toBeDefined();
+        const first = "что вы ведёте у ворот";
+        const second = "когда вы его ведёте";
+        const request = { input: "Смотритель, " + first + ", " + second + "?", idempotencyKey: "keeper-comma-questions" };
+        const plan = {
+          subjects: [{ id: "s", surface: "смотритель", kind: "entity", observerRef: handle }],
+          parts: [
+            { id: "p1", subjectRefs: ["s"], aspect: "identity_role", time: "current", purpose: "describe" },
+            ...(shape === "two-parts"
+              ? [{ id: "p2", subjectRefs: ["s"], aspect: "current_activity", time: "current", purpose: "describe" }]
+              : []),
+          ],
+          fragments: shape === "two-parts"
+            ? [{ partId: "p1", text: first }, { partId: "p2", text: second }]
+            : [{ partId: "p1", text: first + ", " + second }],
+        };
+        decision = {
+          schemaVersion: 2, addressee: { kind: "npc", handle }, kind: "conversation",
+          ...(shape === "no-plan" ? {} : { questionPlan: plan }),
+          response: { segments: [
+            { kind: "npc_fact", factId: fact!.factId, ...(shape === "no-plan" ? {} : { partId: "p1" }) },
+            ...(shape === "two-parts" ? [{ kind: "social", act: "no_knowledge", partId: "p2" }] : []),
+          ] },
+        };
+        const eventsBefore = store.loadEvents(WORLD);
+        const reply = parse(await handleWorldCommand(runtime, request));
+        expect(manager.narrationDiagnostics().filter((row) => row.category === "gm_director").at(-1))
+          .toMatchObject({ schemaValid: true, outcome: shape === "two-parts" ? "accepted" : "fallback" });
+        if (shape === "two-parts") {
+          expect(reply.status, JSON.stringify(reply)).toBe("conversation");
+          expect(reply.masterTurn.deterministicText).toMatch(/^Смотритель речных ворот:/u);
+          const text = reply.masterTurn.deterministicText;
+          const factIndex = text.indexOf(fact!.text);
+          expect(factIndex).toBeGreaterThan(0);
+          expect(text.indexOf("Об этом я не могу сказать ничего определённого.")).toBeGreaterThan(factIndex);
+          expect(reply.conversationTurn.responseKind).toBe("speech_reaction");
+        } else {
+          // Neither a missing plan nor one span covering both questions may
+          // pass off a partial or blanket no-knowledge answer as the whole.
+          expect(reply.status, JSON.stringify(reply)).toBe("clarification");
+          expect(reply.masterTurn.deterministicText).not.toContain(fact!.text);
+          expect(reply.masterTurn.deterministicText).not.toContain("У меня нет подтверждённых сведений об этом.");
+        }
+        expect(reply.conversationTurn).toMatchObject({ worldTimeBefore: world.time, worldTimeAfter: world.time });
+        expect(parse(await handleWorldCommand(runtime, request))).toEqual({ ...reply, replayed: true });
+        expect(chat).toHaveBeenCalledTimes(1);
+        expect(store.listConversationTurns(WORLD)).toHaveLength(1);
+        expect(runtime.projection.getSnapshot().time).toBe(world.time);
+        expect(store.loadEvents(WORLD)).toEqual(eventsBefore);
+        expect(JSON.stringify(reply)).not.toMatch(/person_|contact:|targetRef|internalId|locationId|observerRef/iu);
+      } finally { store.close(); }
+    },
+  );
+
   it("continues an old save without dossier facts through honest part gaps", async () => {
     // Worlds created before the dossier feature carry no NpcDossierEstablished
     // events; an update never retro-seeds them. The multi-part path must

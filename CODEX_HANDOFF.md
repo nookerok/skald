@@ -1,4 +1,20 @@
-# Current work (2026-11-19 - P3 clean release basis + multi-part NPC questions)
+# Shared turn publication release (2026-11-22)
+
+- Release scope: backend MasterTurn composition for executed actions, planned
+  inquiries, live NPC responses and mixed turns. The result survives unrelated
+  gaps; a mixed turn without a closed fact set does not request action-only
+  narration. No new Domain Event types, storage schema or location-specific
+  routing.
+- Exact speaker identity and grounded per-part answers are covered for the
+  Archivist and Gatekeeper. Container opening, closing and refusal use the same
+  publication contract across renamed rooms. Check canonical outcomes, reload
+  and same-key replay without extra events in the HTTP tests.
+- Clean release candidate based on `27bd54f`: `npm run validate` PASS,
+  265 files, 3463 passed / 1 skipped, including adventure acceptance.
+  The older uncommitted turn-trust UI and crossing work remains outside this
+  release. Visual, live-freeform and human acceptance are separate gates.
+
+# Earlier work (2026-11-19 - P3 clean release basis + multi-part NPC questions)
 
 - Branch `p3-conversation-director` in worktree `/home/nook/workspaces/skald-p3`,
   based on origin/main `d6ffbf1`. The original dirty workspace

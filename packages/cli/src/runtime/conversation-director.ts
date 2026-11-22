@@ -367,7 +367,40 @@ function normalizeReplicaText(value: string): string {
 function normContains(outer: string, inner: string): boolean {
   const normalizedOuter = normalizeReplicaText(outer);
   const normalizedInner = normalizeReplicaText(inner);
-  return normalizedInner.length > 0 && normalizedOuter.includes(normalizedInner);
+  return normalizedInner.length > 0 && (" " + normalizedOuter + " ").includes(" " + normalizedInner + " ");
+}
+
+const DIRECT_INTERROGATIVE = /^(?:кто|что|где|куда|откуда|когда|почему|зачем|как|какие|какая|какой|сколько)(?![\p{L}-])/iu;
+const ADDRESSEE_PREDICATE = /(?<![\p{L}-])(?:ты|вы)\s+(?:(?:его|её|их|это)\s+)?([а-яё]+)(?![\p{L}-])/iu;
+
+/**
+ * A comma is not a general clause delimiter. For an addressed NPC question,
+ * separate parallel direct interrogatives that repeat the addressee's
+ * predicate ("что вы ведёте, когда вы его ведёте"). A request frame or a
+ * subordinate scene condition with another predicate stays one question.
+ */
+function classifyNpcQuestionPortion(text: string) {
+  const portions: string[] = [];
+  let head = text;
+  for (const match of text.matchAll(/,/gu)) {
+    const cut = match.index - (text.length - head.length);
+    const left = head.slice(0, cut).trim();
+    const right = head.slice(cut + 1).trimStart();
+    if (!DIRECT_INTERROGATIVE.test(left) || !DIRECT_INTERROGATIVE.test(right)) continue;
+    const leftPredicate = ADDRESSEE_PREDICATE.exec(left)?.[1]?.toLowerCase();
+    const rightPredicate = ADDRESSEE_PREDICATE.exec(right)?.[1]?.toLowerCase();
+    if (!leftPredicate || !rightPredicate
+      || (leftPredicate !== rightPredicate && !sameRussianStem(leftPredicate, rightPredicate))) continue;
+    portions.push(left);
+    head = head.slice(cut + 1);
+  }
+  portions.push(head);
+  const clauses = portions.map((portion) => classifyReplicaClauses(portion, parseIntent));
+  return {
+    actions: clauses.flatMap(({ actions }) => actions),
+    inquiries: clauses.flatMap(({ inquiries }) => inquiries),
+    unknown: clauses.flatMap(({ unknown }) => unknown),
+  };
 }
 
 /**
@@ -648,7 +681,30 @@ export function applyGmDirectorDecision(
    */
   const GREETING_PREFIX_RE = /^\s*(?:привет(?:ствую)?|здравствуй(?:те)?|доброе\s+утро|добрый\s+день|добрый\s+вечер|доброй\s+ночи)\s*[,!]+\s*/iu;
 
+  // A targetless question wrapper can continue an actual conversation. The
+  // model does not get to choose an NPC: look up only the latest confirmed
+  // addressee, by server identity, in the CURRENT scene.
+  const contextualQuestionAddress = (text: string) => {
+    const match = /^\s*(?:я\s+)?(?:спрашиваю|спрошу|расспрошу|поинтересуюсь)\s*[,—–:]\s*(\S[\s\S]*)$/iu.exec(text);
+    if (!match) return null;
+    const focus = snapshot.conversation.recentFocus.filter((entry) => entry.kind === "addressee");
+    const latest = focus[0];
+    const candidates = focus.filter((entry) => entry.turnSeq === latest?.turnSeq);
+    const identity = latest?.identity;
+    const person = identity?.kind === "person"
+      && candidates.every((entry) => entry.identity?.kind === "person" && entry.identity.internalId === identity.internalId)
+      ? snapshot.scene.context.knownPeople.find((entry) => {
+        const ref = snapshot.scene.references.get(entry.observerRef);
+        return ref?.kind === "person" && ref.internalId === identity.internalId;
+      })
+      : undefined;
+    const questionText = match[1]!.trimEnd();
+    return { observerRef: person?.observerRef ?? null, questionText, recognized: true, start: match[0].length - match[1]!.length };
+  };
+
   const explicitQuestionAddress = (text: string) => {
+    const contextual = contextualQuestionAddress(text);
+    if (contextual) return contextual;
     const addressable = text.replace(GREETING_PREFIX_RE, "");
     const speechQuestion = /^\s*(?:спросить|спроси|спросите|спрошу|спрашиваю|расспросить|расспрошу|поинтересоваться|поинтересуюсь)\s+(?:у\s+)?([^,!?;—:]{2,100})\s*[,—:]\s*(.+)$/iu.exec(addressable);
     // «!»/«?» separate a vocative address from a following question sentence
@@ -661,16 +717,18 @@ export function applyGmDirectorDecision(
       knownAs: person.knownAs,
       addressForms: person.portrait?.addressForms ?? [],
     }));
+    const binding = bindSceneSurface(match[1]!.trim(), entries);
     return {
-      binding: bindSceneSurface(match[1]!.trim(), entries),
+      observerRef: binding.status === "unique" ? binding.entry.observerRef : null,
       questionText: match[2]!.trim(),
-      speechWrapped: speechQuestion !== null,
+      recognized: speechQuestion !== null || binding.status !== "absent",
+      start: text.length - match[2]!.length,
     };
   };
 
   const isSingleUnregisteredQuestion = (text: string): boolean => {
     if (classifyPlayerInput(text, parseIntent).kind !== "inquiry_candidate") return false;
-    const questionClauses = classifyReplicaClauses(text, parseIntent);
+    const questionClauses = classifyNpcQuestionPortion(text);
     // A verb-bearing question clause parses as an unresolved action attempt
     // («когда пополняется журнал?», «когда вы ведёте журнал?»). It is still
     // ONE unregistered question when it asks for information — the closed
@@ -722,10 +780,8 @@ export function applyGmDirectorDecision(
     // gate mirrors that bridge too.
     if (classification.kind !== "inquiry_candidate" && classification.kind !== "speech") return null;
     const addressInfo = explicitQuestionAddress(input);
-    if (!addressInfo) return null;
-    if (addressInfo.binding.status !== "unique" || addressInfo.binding.entry.observerRef !== speaker.observerRef) return null;
-    const questionStart = input.indexOf(addressInfo.questionText);
-    if (questionStart < 0) return null;
+    if (addressInfo?.observerRef !== speaker.observerRef) return null;
+    const questionStart = addressInfo.start;
 
     // Subject handles are opaque actor handles; every named subject must
     // resolve to a visible person in THIS scene (a subject may be a third
@@ -740,7 +796,7 @@ export function applyGmDirectorDecision(
     // («расскажите про…», «скажи…») are tolerated only when a fragment
     // grounds them, exactly like the fallback conversation path.
     const questionPortion = input.slice(questionStart);
-    const portionClauses = classifyReplicaClauses(questionPortion, parseIntent);
+    const portionClauses = classifyNpcQuestionPortion(questionPortion);
     const executablePortionAction = portionClauses.actions.some(({ intent }) =>
       intent.type === "InteractionCommand"
       || intent.type === "JourneyIntent"
@@ -755,8 +811,8 @@ export function applyGmDirectorDecision(
     // portion, in replica order.
     const spans: { readonly partId: string; readonly start: number; readonly end: number; readonly text: string }[] = [];
     for (const fragment of plan.fragments) {
-      const start = input.indexOf(fragment.text);
-      if (start < 0 || fragment.text.trim().length === 0 || start < questionStart) return null;
+      const start = input.indexOf(fragment.text, questionStart);
+      if (start < 0 || fragment.text.trim().length === 0) return null;
       const end = start + fragment.text.length;
       if (spans.some((span) => start < span.end && end > span.start)) return null;
       spans.push({ partId: fragment.partId, start, end, text: fragment.text });
@@ -834,7 +890,7 @@ export function applyGmDirectorDecision(
       const answeringFacts = factCandidates.filter((candidate) =>
         npcFactAnswersQuestionPart(partQuestion, candidate.text, { ...semantics, factKind: candidate.kind }));
       if (answeringFacts.length > 0) {
-        partTexts.push(answeringFacts.map((candidate) => candidate.text).join(" "));
+        partTexts.push(answeringFacts.map(({ text }) => /[.!?…]$/u.test(text.trimEnd()) ? text : text.trimEnd() + ".").join(" "));
       } else if (explicitGap || factCandidates.length > 0) {
         // A bound fact that fails the per-part meaning check is a
         // substitution attempt: degrade the part to an honest gap instead
@@ -915,12 +971,15 @@ export function applyGmDirectorDecision(
   if (decision.kind === "conversation" && decision.response) {
     // A draft cannot erase a deterministically understood question/action.
     // Keep the same whole-replica discipline as the V2 proposal path.
+    // A multi-part proposal must pass all coverage checks, even when the
+    // surface looks like one familiar question to the deterministic parser.
+    if (decision.questionPlan) return multiPartConversationOutcome();
     const explicitAddress = classification.kind === "inquiry_candidate" || classification.kind === "speech"
       ? explicitQuestionAddress(input)
       : null;
-    if (explicitAddress && (explicitAddress.speechWrapped || explicitAddress.binding.status !== "absent")
+    if (explicitAddress?.recognized
       && isSingleUnregisteredQuestion(explicitAddress.questionText)) {
-      if (decision.addressee.kind !== "npc" || explicitAddress.binding.status !== "unique") return null;
+      if (decision.addressee.kind !== "npc" || !explicitAddress.observerRef) return null;
       const addressedHandle = decision.addressee.handle;
       const speaker = resolveHandlePerson(addressedHandle);
       const reference = speaker ? snapshot.scene.references.get(speaker.observerRef) : null;
@@ -933,8 +992,7 @@ export function applyGmDirectorDecision(
         && new Set(selectedNpcFactIds).size === selectedNpcFactIds.length;
       if (!speaker
         || !reference
-        || explicitAddress.binding.entry.observerRef !== speaker.observerRef
-        || !isSingleUnregisteredQuestion(explicitAddress.questionText)
+        || explicitAddress.observerRef !== speaker.observerRef
         || (!responseIsClosedNoKnowledge && !responseIsClosedNpcDisclosure)) return null;
       if (responseIsClosedNoKnowledge) {
         return {
@@ -976,7 +1034,6 @@ export function applyGmDirectorDecision(
         speaker: { observerRef: speaker.observerRef, label: speaker.label, internalId: reference.internalId },
       };
     }
-    if (decision.questionPlan) return multiPartConversationOutcome();
     if (singleInquiry) return asReadOnlyInquiry();
     const explicitSpeechAction = clauses.actions.some(({ intent }) =>
       intent.type === "ActionIntentCommand" && (intent.operation === "speak" || intent.operation === "call"));

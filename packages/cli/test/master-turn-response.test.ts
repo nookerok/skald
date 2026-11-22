@@ -100,6 +100,35 @@ describe("master turn response composer", () => {
     expect(response.text).toBe("Подойти не вышло. Со своего места видно немногое.");
   });
 
+  it("publishes the engine rejection as a rejection, not a successful action or a clarification", () => {
+    const response = composeMasterTurnResponse(input({
+      actionPresentation: { text: "Ларец заперт.", rejected: true },
+      continuationHint: "Подойди к object_hidden.",
+    }));
+    expect(response).toMatchObject({ kind: "action_rejection", text: "Ларец заперт.", sanitized: true });
+  });
+
+  it("keeps the result and the independent answer when another part is rejected by the publication guard", () => {
+    const response = composeMasterTurnResponse(input({
+      kind: "mixed",
+      actionPresentation: { text: "Ты открываешь ларец.", rejected: false },
+      inquiryAnswers: [{ text: "Внутри видна медная печать." }, { text: "Запись о location_hidden." }],
+      deferredClauses: [{ text: "поднять object_hidden", reason: "secondary_action" }],
+    }));
+    expect(response).toMatchObject({ kind: "mixed_outcome", sanitized: true });
+    expect(response.text).toBe("Ты открываешь ларец. Внутри видна медная печать. Об этой части нет доступных сведений. Часть реплики осталась невыполненной.");
+  });
+
+  it("keeps valid question answers and leaves an explicit gap for an unsafe part", () => {
+    const response = composeMasterTurnResponse(input({
+      kind: "inquiry",
+      inquiryAnswers: [{ text: "На полке видна чаша." }, { text: "Спроси у person_hidden." }],
+    }));
+    expect(response).toMatchObject({
+      kind: "inquiry_answer", text: "На полке видна чаша. Об этой части нет доступных сведений.", sanitized: true,
+    });
+  });
+
   it("omits the undone note without deferred clauses", () => {
     const response = composeMasterTurnResponse(input({
       kind: "mixed",

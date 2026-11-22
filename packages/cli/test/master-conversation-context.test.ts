@@ -101,6 +101,22 @@ describe("master conversation context", () => {
     expect(context.recentFocus).toEqual([{ kind: "target", surface: "реку", turnSeq: 1 }]);
   });
 
+  it("does not merge two confirmed addressees just because their public labels are the same", () => {
+    const metadata: ConversationMemoryMetadataV1 = {
+      schemaVersion: 1,
+      mentions: ["first-person", "second-person"].map((internalId) => ({
+        kind: "person", role: "addressee", label: "Незнакомый человек", identity: { kind: "person", internalId },
+      })),
+    };
+    const conversation = buildMasterConversationContext([
+      { ...row(1, { inputClass: "speech", responseKind: "speech_reaction" }), contextMetadata: metadata } as ConversationTurn,
+    ], "w1");
+    expect(conversation.recentFocus.map((item) => item.identity)).toEqual([
+      { kind: "person", internalId: "first-person" },
+      { kind: "person", internalId: "second-person" },
+    ]);
+  });
+
   it("takes the focus from the named scene referent when the replica parses to no target", () => {
     // "хочу поговорить с архивистом" has no known verb, so the deterministic
     // re-parse yields no target. Without the scene fallback the focus stayed

@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import type { DomainEvent } from "@skald/event-bus";
 import type { ReadonlyWorld } from "@skald/world";
+import { rebuildProjection } from "../src/projection.js";
 import { selectTurnPresentation } from "../src/presentation/selector.js";
 
 function emptyWorld(): ReadonlyWorld {
@@ -35,6 +36,52 @@ describe("selectTurnPresentation", () => {
     expect(pres.response?.kind).toBe("action_outcome");
     expect(pres.response?.text).toBe("Ты обращаешься к «Перевозчик у переправы».");
     expect(pres.primary?.text).toBe("Ты обращаешься к «Перевозчик у переправы».");
+  });
+
+  it.each([
+    ["ContainerOpened", "Ты открываешь «Дорожный ларец»."],
+    ["ContainerClosed", "Ты закрываешь «Дорожный ларец»."],
+  ])("makes a committed player %s the primary result", (type, expected) => {
+    const world = rebuildProjection([evt("WorldObjectPlaced", "placed", {
+      id: "private-container", name: "Дорожный ларец", description: "Деревянный ларец.",
+      material: "wood", locationId: "fixture", integrity: 100, temperature: 20, state: { open: false },
+    })]).getSnapshot();
+    const pres = selectTurnPresentation([
+      evt(type, "outcome", { containerId: "private-container", subjectId: "player" }, 5),
+      evt("ObservationUpdated", "background", { key: "risk_taken", delta: 1 }, 5),
+    ], world);
+    expect(pres.response).toMatchObject({ kind: "action_outcome", text: expected, sourceEventIds: ["outcome"] });
+    expect(pres.primary).toMatchObject({ text: expected, epistemicClass: "established_fact" });
+  });
+
+  it("does not publish another actor's container event as a player result", () => {
+    const pres = selectTurnPresentation([
+      evt("ContainerOpened", "not-mine", { containerId: "private-container", subjectId: "another" }, 5),
+    ], emptyWorld());
+    expect(pres.response).toBeNull();
+    expect(pres.primary).toBeNull();
+  });
+
+  it.each([
+    { name: "Запасной ларец", hidden: true },
+    { name: "object_secret_token", hidden: false },
+  ])("keeps a player outcome but does not expose the suppressed container name", ({ name, hidden }) => {
+    const world = rebuildProjection([evt("WorldObjectPlaced", "placed", {
+      id: "private-container", name, description: "", material: "wood",
+      locationId: "fixture", integrity: 100, temperature: 20, state: { hidden },
+    })]).getSnapshot();
+    const pres = selectTurnPresentation([
+      evt("ContainerOpened", "opened", { containerId: "private-container", subjectId: "player" }, 5),
+    ], world);
+    expect(pres.response?.text).toBe("Ты открываешь контейнер.");
+  });
+
+  it("keeps a locked refusal and never prints its technical reason", () => {
+    const pres = selectTurnPresentation([
+      evt("ActionRejected", "locked", { reason: "locked" }, 5),
+    ], emptyWorld());
+    expect(pres.response).toMatchObject({ kind: "action_rejection", text: "Контейнер заперт." });
+    expect(pres.primary?.text).toBe(pres.response?.text);
   });
 
   it("still neutralizes an address-less attempt", () => {

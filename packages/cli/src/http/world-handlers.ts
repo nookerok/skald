@@ -83,6 +83,7 @@ import type { TurnMemoryFocus, TurnMemoryInput } from "../conversation/builder.j
 import type { ConversationMemoryShownList, ConversationMemoryShownGroup, ConversationMemoryClarificationOption, ConversationMemoryMetadataV1, ConversationResponseKind, FramedClarification } from "../conversation/types.js";
 import { buildMasterTurn, masterTurnKindOf } from "../conversation/master-turn.js";
 import type { MasterTurnDTO } from "../conversation/master-turn.js";
+import { composeMasterTurnResponse } from "../conversation/master-turn-response.js";
 import { buildMasterConversationContext, EMPTY_MASTER_CONVERSATION } from "../conversation/context-builder.js";
 import { answerMetaRequest } from "../conversation/meta-answer.js";
 import { buildGmContext } from "../conversation/gm-context.js";
@@ -1394,7 +1395,11 @@ async function handleWorldCommandInner(runtime: WorldRuntime, input: string, ide
           }] } : {}),
           ...(interpretation.pendingLink ? { continuationLink: interpretation.pendingLink } : {}),
         });
-        const turn = persistReadSideTurn(runtime, input, idempotencyKey, "speech", "speech_reaction", interpretation.text, metadata);
+        const answer = composeMasterTurnResponse({
+          kind: "speech", actionPresentation: null, inquiryAnswers: [], speechReaction: { text: interpretation.text },
+          metaAnswer: null, deferredClauses: [], clarification: null,
+        });
+        const turn = persistReadSideTurn(runtime, input, idempotencyKey, "speech", "speech_reaction", answer.text, metadata);
         emitCommandOutcome(runtime.diagnostics, readOnlyCommandDiagnostics({ worldTime: world.time, outcome: "none" }), { phase: "read_only" });
         return json({
           ok: true, status: "conversation", conversationTurn: turn,
@@ -2564,17 +2569,23 @@ async function runValidatedMasterTurnResponse(
     // gap template, and exactly one ambiguous part asks one narrow question
     // instead of guessing. Composer prose replaces this bubble afterwards.
     const answerPlan = questionReadings ? buildAnswerPlan({ readings: questionReadings }) : null;
-    const answerText = [
-      inquiries.map((entry) => entry.answer).join(" "),
-      answerPlan?.statements.join(" ") ?? "",
-      answerPlan?.narrowClarification ?? "",
-    ].filter((piece) => piece.length > 0).join(" ");
-    if (!answerText.trim()) {
+    const answer = composeMasterTurnResponse({
+      kind: "inquiry",
+      actionPresentation: null,
+      inquiryAnswers: [...inquiries.map((entry) => entry.answer), ...(answerPlan?.statements ?? []),
+        ...(answerPlan?.narrowClarification ? [answerPlan.narrowClarification] : [])].map((text) => ({ text })),
+      speechReaction: null,
+      metaAnswer: null,
+      deferredClauses: [],
+      clarification: null,
+    });
+    if (answer.kind !== "inquiry_answer") {
       return withClarificationConversation(runtime, input, idempotencyKey, json({
         ok: true, status: "clarification", question: "Не удалось получить наблюдения для этого вопроса. Что именно ты хочешь узнать?",
         options: [{ optionId: "rephrase", label: "Уточнить вопрос" }],
       }));
     }
+    const answerText = answer.text;
     // T5 memory capture: the SHOWN answer's confirmed subjects, group links
     // and ordered lists ride the same turn metadata as the player-side focus.
     const shown = collectShownAnswerMemory({ questionReadings, inquiries, scene, references: sceneSnapshot.references });
@@ -2752,7 +2763,9 @@ async function runValidatedMasterTurnResponse(
     : null;
   const conversationTurn = runtime.store.getConversationTurn(runtime.worldId, idempotencyKey);
   const correlationId = result.commandEvents[0]?.correlationId ?? result.tickEvents[0]?.correlationId;
-  const narrationPending = runtime.router !== null && (!mixedQuestion || mixedDraft.narration !== undefined);
+  // Only a proved closed fact set may decorate a mixed response. The
+  // ordinary action prompt cannot see its other answer/deferred parts.
+  const narrationPending = runtime.router !== null && (kind !== "mixed" || mixedDraft.narration !== undefined);
   if (narrationPending) {
     const narrativeContext = mixedQuestion ? undefined
       : buildNarrationContext(runtime, pres, runtime.bus.query(), worldAfter, isOpeningNarrationWindow(runtime, idempotencyKey), correlationId);

@@ -12,6 +12,7 @@ const ACTION_REJECTION_TEXT: Readonly<Record<string, string>> = {
   traveling: "Ты уже в пути — дорога ведёт тебя дальше, пока следующий этап не завершится.",
   missing_affordance: "У тебя нет подходящего способа это сделать.",
   container_closed: "Контейнер закрыт. Сначала нужно найти способ его открыть.",
+  locked: "Контейнер заперт.",
   not_carrying: "У тебя нет этого предмета с собой.",
   blocked: "Путь или действие преграждено.",
   recipient_not_near: "Ты не рядом с этим человеком. Подойди ближе.",
@@ -111,6 +112,20 @@ export const COMMAND_REJECTED: PresentationTemplate = {
   present: (event, _world) => {
     const p = event.payload as { reason?: string };
     return cand("command_rejected", "action", "primary", 120, commandRejectionText(p), event);
+  },
+};
+
+/** Publish player-owned access outcomes, never the attempted operation or another actor's state change. */
+export const CONTAINER_ACCESS_OUTCOME: PresentationTemplate = {
+  id: "container_access_outcome", listens: ["ContainerOpened", "ContainerClosed"],
+  present: (event, world) => {
+    const payload = event.payload as { subjectId?: string; containerId?: string } | null;
+    if (payload?.subjectId !== "player") return null;
+    const object = typeof payload.containerId === "string" ? world.objects.get(payload.containerId) : undefined;
+    const label = object && object.state.hidden !== true ? localizedPlayerText(object.name, "") : "";
+    const target = label ? "«" + label + "»" : "контейнер";
+    const verb = event.type === "ContainerOpened" ? "открываешь" : "закрываешь";
+    return cand("container_access_outcome", "action", "primary", 105, "Ты " + verb + " " + target + ".", event);
   },
 };
 
@@ -494,6 +509,7 @@ export const ALL_TEMPLATES: PresentationTemplate[] = [
   JOURNEY_COMPLETED,
   ACTION_ATTEMPTED,
   ACTION_RESOLVED,
+  CONTAINER_ACCESS_OUTCOME,
   ITEM_GIVEN,
   ACTION_BLOCKED,
   OBJECT_OBSERVED,

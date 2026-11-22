@@ -68,10 +68,15 @@ describe("journey continuation over HTTP (plan_9 §4)", () => {
 
       const second = await command("иду дальше", "jc-2");
       expect(second.ok).toBe(true);
-      expect(JSON.stringify(second)).toContain("добрался");
+      expect(second.presentation.primary.text).toContain("добрался");
+      expect(second.masterTurn).toMatchObject({ kind: "action_outcome", deterministicText: second.conversationTurn.responseText });
+      expect(second.masterTurn.deterministicText).toContain(second.presentation.primary.text);
       expect(runtime.projection.getSnapshot().currentLocationId).toBe("blackwood_edge");
       expect(runtime.projection.getSnapshot().activeJourneyId).toBeNull();
       expect(runtime.projection.getSnapshot().spatialKnowledge?.locations.get("blackwood_edge")?.knowledge).toBe("traversed");
+      const completed = store.loadEvents(worldId);
+      expect(await command("иду дальше", "jc-2")).toMatchObject({ replayed: true, masterTurn: second.masterTurn });
+      expect(store.loadEvents(worldId)).toEqual(completed);
 
       // The whole flow — start, continuations, arrival — never called the model.
       expect(throwing.chat).not.toHaveBeenCalled();

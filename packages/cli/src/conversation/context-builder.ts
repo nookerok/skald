@@ -416,7 +416,9 @@ function collectFocus(window: readonly ConversationTurn[], scene: MasterTurnScen
   const seen = new Set<string>();
   const push = (candidate: ConversationReferent): void => {
     if (focus.length >= MASTER_CONVERSATION_MAX_FOCUS) return;
-    const key = `${candidate.kind}:${candidate.surface}`;
+    const key = candidate.identity
+      ? `${candidate.kind}:${candidate.identity.kind}:${candidate.identity.internalId}`
+      : `${candidate.kind}:${candidate.surface}`;
     if (seen.has(key)) return;
     seen.add(key);
     focus.push(candidate);

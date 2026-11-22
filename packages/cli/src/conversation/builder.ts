@@ -9,7 +9,6 @@ import {
   buildInquiryAnswer,
   arrivalReasonForProfile,
   buildMasterTurnSceneContext,
-  ensureGameMomentum,
   isGenericActionFallback,
   localizedPlayerText,
   selectTurnPresentation,
@@ -103,8 +102,10 @@ export function buildActionConversationTurn(params: {
   contextMetadata?: ConversationMemoryMetadataV1 | null | undefined;
 }): ConversationTurnDraft {
   const outcome = actionOutcomeText(params.playerText, params.stagedEvents, params.projectedWorld);
-  const responseKind: ConversationResponseKind = outcome.rejected ? "action_rejection" : "action_outcome";
-  const responseText = ensureGameMomentum(outcome.text, params.continuationHint ?? null);
+  const response = composeMasterTurnResponse({
+    kind: "action", actionPresentation: outcome, inquiryAnswers: [], speechReaction: null,
+    metaAnswer: null, deferredClauses: [], clarification: null, continuationHint: params.continuationHint,
+  });
   // Pair the transcript with the event(s) that produced its selected answer.
   // A wait request may contain both a root command event and a derived tick;
   // the journal uses the response source, so preferring the request root here
@@ -122,8 +123,8 @@ export function buildActionConversationTurn(params: {
     inputClass: "action",
     worldTimeBefore: params.worldTimeBefore,
     worldTimeAfter: params.projectedWorld.time,
-    responseKind,
-    responseText,
+    responseKind: response.kind,
+    responseText: response.text,
     contextMetadata: params.contextMetadata ?? null,
   };
 }
@@ -140,6 +141,10 @@ export function buildSpeechConversationTurn(params: {
   contextMetadata?: ConversationMemoryMetadataV1 | null | undefined;
 }): ConversationTurnDraft {
   const outcome = actionOutcomeText(params.playerText, params.stagedEvents, params.projectedWorld);
+  const response = composeMasterTurnResponse({
+    kind: "speech", actionPresentation: null, inquiryAnswers: [], speechReaction: outcome,
+    metaAnswer: null, deferredClauses: [], clarification: null, continuationHint: params.continuationHint,
+  });
   const correlationId = outcome.responseCorrelationId
     ?? (params.stagedEvents.some((event) => event.correlationId === params.correlationId)
       ? params.correlationId
@@ -153,8 +158,8 @@ export function buildSpeechConversationTurn(params: {
     inputClass: "speech",
     worldTimeBefore: params.worldTimeBefore,
     worldTimeAfter: params.projectedWorld.time,
-    responseKind: "speech_reaction",
-    responseText: ensureGameMomentum(outcome.text, params.continuationHint ?? null),
+    responseKind: response.kind,
+    responseText: response.text,
     contextMetadata: params.contextMetadata ?? null,
   };
 }
