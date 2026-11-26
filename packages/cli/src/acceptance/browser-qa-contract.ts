@@ -238,9 +238,13 @@ export const REQUIRED_RENDERED_AUDIT_CHECKS = Object.freeze([
  * the HORIZONTAL viewport and no audited element is unrendered (zero size).
  * Vertical overflow is normal for a scrollable page — a long conversation feed
  * legitimately extends below the fold — so it is not a defect on its own;
- * reachability is asserted separately (a runner measures that the composer
- * becomes visible after scrolling).
+ * the dialogue shell separately asserts `composer-in-viewport` at supported
+ * viewports before any page scrolling. Other scrollable screens may opt out.
  */
+
+// Mirrors the player-control lower bound in DESIGN.md / tokens.css.
+const MIN_PLAYER_TARGET_PX = 44;
+const COMPOSER_LAYOUT_KEYS = ["command-input", "send-button"] as const;
 
 /** Rendered bounding box measured in CSS pixels. */
 export interface BrowserQaRenderRect {
@@ -468,9 +472,29 @@ function validateRenderedAudit(value: unknown, verdict: unknown): readonly strin
     if (checks.get("horizontal-overflow") === true && isRecord(doc) && Number(doc.scrollWidth) > Number(doc.clientWidth)) errors.push(prefix + " horizontal-overflow contradicts document metrics");
     if (checks.get("key-elements-visible") === true && elements.some((item) => isRecord(item) && (item.visible !== true || !isRecord(item.computedStyle) || item.computedStyle.display === "none" || item.computedStyle.visibility === "hidden" || item.computedStyle.opacity === 0))) errors.push(prefix + " visibility check contradicts element metrics");
     if (checks.get("key-elements-in-viewport") === true && elements.some((item) => isRecord(item) && (!isRecord(item.rect) || Number(item.rect.width) <= 0 || Number(item.rect.height) <= 0 || Number(item.rect.x) < 0 || Number(item.rect.x) + Number(item.rect.width) > Number(viewport.width)))) errors.push(prefix + " viewport check contradicts bounding boxes");
+    if (checks.has("composer-in-viewport")) {
+      if (verdict === "pass") requirePass("composer-in-viewport");
+      if (checks.get("composer-in-viewport") === true) {
+        for (const key of COMPOSER_LAYOUT_KEYS) {
+          const controls = elements.filter((item) => isRecord(item) && item.semanticKey === key);
+          const control = controls[0];
+          const rect = isRecord(control) ? control.rect : null;
+          if (controls.length !== 1 || control.visible !== true || control.hitTargetMatches !== true || !isRecord(rect)
+            || Number(rect.width) <= 0 || Number(rect.height) <= 0
+            || Number(rect.x) < 0 || Number(rect.y) < 0
+            || Number(rect.x) + Number(rect.width) > Number(viewport.width)
+            || Number(rect.y) + Number(rect.height) > Number(viewport.height)) {
+            errors.push(prefix + " composer-in-viewport contradicts " + key + " geometry or hit-test");
+          }
+        }
+      }
+    }
     if (checks.get("key-text-not-clipped") === true && elements.some((item) => isRecord(item) && item.textContent === true && (!isRecord(item.contentMetrics) || Number(item.contentMetrics.scrollWidth) > Number(item.contentMetrics.clientWidth) || Number(item.contentMetrics.scrollHeight) > Number(item.contentMetrics.clientHeight)))) errors.push(prefix + " clipping check contradicts content metrics");
-    if (checks.get("interactive-hit-targets") === true && elements.some((item) => isRecord(item) && item.interactive === true && item.hitTargetMatches !== true)) errors.push(prefix + " hit-target check contradicts element metrics");
-    if (checks.get("mobile-touch-targets") === true && elements.some((item) => isRecord(item) && item.interactive === true && (!isRecord(item.rect) || Number(item.rect.width) < 44 || Number(item.rect.height) < 44))) errors.push(prefix + " touch-target check contradicts element metrics");
+    const belowTargetMinimum = (item: Record<string, unknown>): boolean => !isRecord(item.rect)
+      || Number(item.rect.width) < MIN_PLAYER_TARGET_PX || Number(item.rect.height) < MIN_PLAYER_TARGET_PX;
+    if (checks.get("interactive-hit-targets") === true && elements.some((item) => isRecord(item) && item.interactive === true
+      && (item.hitTargetMatches !== true || (item.role === "tab" && belowTargetMinimum(item))))) errors.push(prefix + " hit-target check contradicts element metrics");
+    if (checks.get("mobile-touch-targets") === true && elements.some((item) => isRecord(item) && item.interactive === true && belowTargetMinimum(item))) errors.push(prefix + " touch-target check contradicts element metrics");
     if (checks.get("no-unintended-overlap") === true && Array.isArray(viewport.overlapPairs)
       && viewport.overlapPairs.some((overlap) => isRecord(overlap) && Number(overlap.overlapArea) > 0 && overlap.allowed !== true)) {
       errors.push(prefix + " overlap check contradicts measured geometry");

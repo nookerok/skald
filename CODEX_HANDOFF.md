@@ -1,3 +1,18 @@
+# Dialogue layout release (2026-11-27)
+
+- Scope: viewport-bounded dialogue history, reachable composer, 44px
+  player-space tabs, retained reading offset, and stricter layout QA.
+  Prepared on the published main baseline `065a180`, without the
+  unrelated dirty P3, rules, persistence, or provider changes.
+- Prior fixture QA `conversation-layout-final-20261126-e42ed27b`:
+  10 targeted assertions passed, zero gameplay mutations or console errors.
+  The composer stayed in view and stationary while the history scrolled at
+  1280×720 and 390×844. The three tabs measured at least 44×44 CSS px.
+  Receipt verified (report JSON SHA `af6e24fa4264…`). Full visual audit,
+  device behavior and human acceptance remain separate.
+- Root causes and repeatable X/Y geometry checks are recorded in
+  `docs/ux/UX_ACCEPTANCE.md`. No new Domain Events.
+
 # Shared turn publication release (2026-11-22)
 
 - Release scope: backend MasterTurn composition for executed actions, planned

@@ -9,6 +9,7 @@ function createElement(tag) {
     hidden: false,
     children: [],
     attributes: {},
+    clientHeight: 0,
     scrollHeight: 0,
     scrollTop: 0,
     append(...nodes) { this.children.push(...nodes.filter(Boolean)); },
@@ -61,6 +62,20 @@ describe("Chronicle Feed (ADR-0024) — chat core", () => {
     vi.stubGlobal("document", doc);
   });
   afterEach(() => vi.unstubAllGlobals());
+
+  it("preserves reading position on journal refresh and follows the newest turn at the end", async () => {
+    const { renderChatFeed, clearLocalIntents } = await import("../public/chat-feed-view.js");
+    clearLocalIntents();
+    const feed = doc.feed;
+    Object.assign(feed, { clientHeight: 250, scrollHeight: 920, scrollTop: 120 });
+    renderChatFeed([turn(1, "Начало."), turn(2, "История обновилась.")]);
+    expect(feed.scrollTop).toBe(120);
+    feed.scrollTop = 669; // Fractional rounding can leave a 1px gap.
+    renderChatFeed([turn(2, "История обновилась."), turn(3, "Новый ответ.")]);
+    expect(feed.scrollTop).toBe(920); // The browser clamps this to its end.
+    clearLocalIntents();
+    expect(feed.children).toHaveLength(0);
+  });
 
   it("pairs safe DTO handles at equal time and hides unavailable diagnostics", async () => {
     const { renderChatFeed } = await import("../public/chat-feed-view.js");

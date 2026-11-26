@@ -101,12 +101,15 @@ and labels; player-facing prose remains sentence case.
 
 ## Layout
 
-The conversation and composer share the `content-max` measure. Desktop surfaces
-use generous ink around a single readable center; player-space panels open as a
-separate overlay. At narrow widths the layout reflows to one column, keeps all
-controls at least `control` size, and preserves natural document scrolling.
-Content is never made reachable only through horizontal overflow or clipped by
-an ancestor. Scrollbars use the global tokenized baseline in `tokens.css`.
+The dialogue uses one readable column at the `content-max` measure. Its
+header and command composer keep natural height; only the transcript uses the
+remaining viewport height and scrolls as it grows. On short viewports where
+these areas cannot fit, the document may grow so the composer remains
+reachable by normal scrolling. Player-space panels open separately and own
+their content scroll. Controls use the `control` minimum
+(`--touch-target` in `tokens.css`); visual variants cannot shrink the hit
+area. Content is not made reachable through horizontal overflow or hidden
+by a fixed ancestor. Scrollbars use the global baseline in `tokens.css`.
 
 ## Elevation & Depth
 

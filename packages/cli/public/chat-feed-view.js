@@ -70,6 +70,8 @@ export function clearLocalIntents() {
   localClarifications.length = 0;
   localInquiries.length = 0;
   confirmedPairs.length = 0;
+  // A different save must not inherit the old transcript or its scroll.
+  byId("chat-feed")?.replaceChildren();
 }
 
 /**
@@ -449,6 +451,10 @@ function conversationMatchesTurn(candidate, journalTurn, allowTimeFallback) {
 export function renderChatFeed(turns, conversationTurnsOrIntents = [], pendingOrSnapshot = null, snapshotArg = null) {
   const feed = byId("chat-feed");
   if (!feed) return;
+  const scrollTop = feed.scrollTop;
+  // Stay with new replies only if the reader was at the end. A journal
+  // refresh (including narration finishing) must not interrupt reading above.
+  const readingHistory = feed.clientHeight > 0 && feed.scrollHeight - feed.clientHeight - scrollTop > 2;
   feed.replaceChildren();
   // The four-argument form is the durable renderer contract. Keep the old
   // three-argument form for existing callers/tests while the browser hydrates.
@@ -592,5 +598,5 @@ export function renderChatFeed(turns, conversationTurnsOrIntents = [], pendingOr
     return;
   }
   feed.append(...children);
-  if (typeof feed.scrollHeight === "number") feed.scrollTop = feed.scrollHeight;
+  feed.scrollTop = readingHistory ? scrollTop : feed.scrollHeight;
 }

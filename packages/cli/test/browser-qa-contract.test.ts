@@ -332,6 +332,58 @@ describe("validateBrowserQaReport", () => {
     expect(validateBrowserQaReport(offScreenReport).some((message) => message.includes("viewport check contradicts bounding boxes"))).toBe(true);
   });
 
+  it("checks both composer controls vertically without treating ordinary page scroll as a failure", () => {
+    const audit = renderedAudit();
+    const report = (sendBelowFold: boolean, checkPass: boolean, visual: BrowserQaAreaVerdicts["visual"] = "pass") =>
+      buildBrowserQaReport(evidence({
+        screenshots: [],
+        visualEvidence: {
+          ...renderedStructureEvidence(),
+          renderedAudit: {
+            ...audit,
+            viewports: audit.viewports.map((viewport) => ({
+              ...viewport,
+              document: { ...viewport.document, scrollHeight: viewport.height + 1000 },
+              elements: [...viewport.elements, {
+                ...viewport.elements[1]!,
+                semanticKey: "send-button", role: "button", accessibleName: "Отправить",
+                rect: { x: 16, y: sendBelowFold ? viewport.height - 30 : viewport.height - 110, width: 72, height: 44 },
+              }],
+              checks: [...viewport.checks, { id: "composer-in-viewport", passed: checkPass }],
+            })),
+          },
+        },
+        verdicts: { ...allPass(), visual, human: "blocked" },
+      }));
+    expect(validateBrowserQaReport(report(false, true))).toEqual([]);
+    expect(validateBrowserQaReport(report(true, true))).toContain(
+      "renderedAudit.viewports[0] composer-in-viewport contradicts send-button geometry or hit-test",
+    );
+    expect(validateBrowserQaReport(report(true, false))).toContain(
+      "renderedAudit.viewports[0] must pass composer-in-viewport",
+    );
+    expect(validateBrowserQaReport(report(true, false, "fail"))).toEqual([]);
+  });
+
+  it("rejects desktop player-space tabs of 42px even when their centres hit-test", () => {
+    const audit = renderedAudit();
+    const desktop = audit.viewports[0]!;
+    const tab = {
+      ...desktop.elements[1]!,
+      semanticKey: "tab-map", role: "tab", accessibleName: "Карта",
+      rect: { x: 16, y: 68, width: 60, height: 42 },
+    };
+    const report = buildBrowserQaReport(evidence({
+      screenshots: [],
+      visualEvidence: {
+        ...renderedStructureEvidence(),
+        renderedAudit: { ...audit, viewports: [{ ...desktop, elements: [...desktop.elements, tab] }] },
+      },
+      verdicts: { ...allPass(), human: "blocked" },
+    }));
+    expect(validateBrowserQaReport(report)).toContain("renderedAudit.viewports[0] hit-target check contradicts element metrics");
+  });
+
   it("fails the visual area on a measured overflow, a hidden element or an overlap", () => {
     const audit = renderedAudit();
     // A failed check is recorded as failed: the measurement and the verdict

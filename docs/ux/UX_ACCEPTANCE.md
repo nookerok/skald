@@ -23,6 +23,12 @@
 
 - The player can read the consequence of the previous action.
 - The Game Screen exposes a free-text composer as the primary action control.
+- At 1280×720 and 390×844, both an empty transcript and a full transcript
+  keep the input and Send visible and hit-testable without page scrolling.
+  The transcript can scroll to the oldest and newest displayed exchange
+  without moving the composer. Updating the journal while reading above the
+  end preserves the reading position. At shorter heights reachability by
+  document scrolling is required instead of forcing everything into view.
 - No D-pad, direction buttons, action chips or permanent in-world command menu
   chooses an intention for the player.
 - The composer action button only submits the text written by the player.
@@ -53,3 +59,18 @@ git diff --check
 
 Browser-facing implementation changes additionally require browser smoke tests for
 pending, retry, reload, journal filters and error recovery.
+
+For dialogue layout changes, use the fixed browser runner and collect
+`composer-in-viewport` separately from the generic horizontal viewport
+check. Record measured `command-input` and `send-button` rectangles and hit
+tests before any document scrolling. Measure the rendered Map, You and
+Knowledge tabs on each viewport, including desktop: all three must meet
+44×44 CSS px. CSS declarations and a passing horizontal check are not
+substitutes for those measurements.
+If the browser cannot resize the top-level viewport, a local read-only fixture
+can show measured geometry from a real nested 390×844 browsing context.
+Record the inner viewport and matching media query; this proves responsive
+layout, not touch input or an on-screen keyboard on a mobile device.
+Verify the delivery receipt and separately check the evidence against
+`validateBrowserQaReport`. A receipt binds the report files to the job; it
+does not establish that the required measurements were collected.
