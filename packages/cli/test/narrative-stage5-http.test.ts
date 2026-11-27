@@ -45,7 +45,7 @@ class ContextNarrator extends ModelRouter {
 }
 
 describe("Stage 5 narrative context HTTP path", () => {
-  it("persists the first conversation replies, reloads them, and closes the opening window after three turns", async () => {
+  it("persists the first conversation replies and never forces the opening background window", async () => {
     const provider = new ContextNarrator();
     const server = await startServer({
       host: "127.0.0.1",
@@ -110,7 +110,10 @@ describe("Stage 5 narrative context HTTP path", () => {
       const third = await submit("осмотреться", "stage5-action-3");
       const finalJournal = await waitForNarration(third.conversationTurn.worldTimeAfter);
 
-      expect(provider.prompts.map((prompt) => prompt.openingWindow)).toEqual([true, true, false]);
+      // The opening-window rule is gone: no turn is forced to remind the
+      // player of their background. Context facts remain available to the
+      // narrator, but only as ordinary allowed material.
+      expect(provider.prompts.map((prompt) => prompt.openingWindow)).toEqual([false, false, false]);
       const openingPrompt = provider.prompts[0]!;
       expect(openingPrompt.backgroundFacts).toEqual(expect.arrayContaining([expect.objectContaining({ text: expect.stringContaining("архив") })]));
       expect(openingPrompt.accessibleItems).toEqual(expect.arrayContaining([expect.objectContaining({ text: expect.stringContaining("Письменные принадлежности") })]));
@@ -124,7 +127,7 @@ describe("Stage 5 narrative context HTTP path", () => {
         .filter((turn: any) => [first.conversationTurn.worldTimeAfter, second.conversationTurn.worldTimeAfter, third.conversationTurn.worldTimeAfter].includes(turn.worldTime))
         .sort((a: any, b: any) => a.worldTime - b.worldTime);
       expect(actionNarrations.every((turn: any) => turn.narrationState === "ready")).toBe(true);
-      expect(actionNarrations.slice(0, 2).every((turn: any) => /запис|архив|обязательств/i.test(turn.narrativeLLM?.text ?? ""))).toBe(true);
+      expect(actionNarrations.every((turn: any) => typeof turn.narrativeLLM?.text === "string")).toBe(true);
 
       // A second read is the reload boundary: the server reconstructs both
       // sides of the conversation from SQLite, without local pending state.

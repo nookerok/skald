@@ -271,6 +271,22 @@ function conversationOnlyMasterNode(turn) {
 }
 
 /**
+ * One deterministic opening replica at the beginning of the chronicle. The
+ * server returns it only while the loaded page reaches the world's initial
+ * appearance, so a reload re-renders the same bubble instead of adding a
+ * second one or presenting it as the current scene description.
+ */
+function openingNode(opening) {
+  const attrs = typeof opening.openingKey === "string" && opening.openingKey
+    ? { "data-turn-key": opening.openingKey }
+    : {};
+  const node = makeNode("article", { className: "chat-turn chat-turn--opening", attrs });
+  node.appendChild(makeNode("div", { className: "chat-turn-header", text: "МАСТЕР" }));
+  node.appendChild(makeNode("p", { className: "chat-world-primary", text: String(opening.text || "") }));
+  return node;
+}
+
+/**
  * Chain-level dedup (review P1): one command's slices repeat the same
  * outcome text (the paired answer echoes the first slice's primary), so
  * identical member texts collapse AFTER the whole chain assembles — never
@@ -448,7 +464,7 @@ function conversationMatchesTurn(candidate, journalTurn, allowTimeFallback) {
   return candidate.inputClass === "action" && allowTimeFallback && candidate.worldTimeAfter === journalTurn.worldTime;
 }
 
-export function renderChatFeed(turns, conversationTurnsOrIntents = [], pendingOrSnapshot = null, snapshotArg = null) {
+export function renderChatFeed(turns, conversationTurnsOrIntents = [], pendingOrSnapshot = null, snapshotArg = null, openingArg = null) {
   const feed = byId("chat-feed");
   if (!feed) return;
   const scrollTop = feed.scrollTop;
@@ -563,6 +579,8 @@ export function renderChatFeed(turns, conversationTurnsOrIntents = [], pendingOr
   });
   const visibleItems = foldAutonomousRuns(items).slice(-MAX_TURNS);
   const children = [];
+  const opening = openingArg && typeof openingArg.text === "string" && openingArg.text.trim() ? openingArg : null;
+  if (opening) children.push(openingNode(opening));
   for (const item of visibleItems) {
     if (item.kind === "autonomous") {
       children.push(autonomousSeparatorNode(item.turns));

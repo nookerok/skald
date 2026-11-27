@@ -77,6 +77,20 @@ describe("Chronicle Feed (ADR-0024) — chat core", () => {
     expect(feed.children).toHaveLength(0);
   });
 
+  it("renders one stable opening bubble above the chronicle", async () => {
+    const { renderChatFeed, clearLocalIntents } = await import("../public/chat-feed-view.js");
+    clearLocalIntents();
+    const opening = { text: "Ты входишь в посад вместе с речными телегами.", openingKey: "opening-key-1" };
+    renderChatFeed([], [], [], null, opening);
+    expect(doc.feed.children).toHaveLength(1);
+    expect(allText(doc.feed.children[0])).toContain("речными телегами");
+    expect(doc.feed.children[0].attributes["data-turn-key"]).toBe("opening-key-1");
+
+    renderChatFeed([], [], [], null, opening);
+    expect(doc.feed.children).toHaveLength(1);
+    expect(doc.feed.children.filter((child) => String(child.className).includes("chat-turn--opening"))).toHaveLength(1);
+  });
+
   it("pairs safe DTO handles at equal time and hides unavailable diagnostics", async () => {
     const { renderChatFeed } = await import("../public/chat-feed-view.js");
     const first = { ...turn(1, "Первый исход."), narrationHandle: "a", narrationState: "unavailable" };

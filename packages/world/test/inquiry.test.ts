@@ -261,14 +261,14 @@ describe("observational answers (full-master Stage 6 finding)", () => {
     expect(result.answer).not.toContain("Из известных направлений");
   });
 
-  it("visible scene includes seen knowledge and what is present, not one line", () => {
+  it("describes the current scene without replaying seen knowledge or topics", () => {
     const { shell, background } = context();
     const patched = {
       ...shell,
       knowledge: { ...shell.knowledge, entries: [{ category: "seen", text: "У воды видны свежие следы.", origin: "Ты заметил это сам.", status: "current", worldTime: 0 }] },
     };
     const scene = {
-      knownTopics: [],
+      knownTopics: [{ observerRef: "topic_1", category: "inferred", text: "Ты заметил связь между сваей и знаком.", status: "current" }],
       visibleObjects: [{ observerRef: "object_1", kind: "object" as const, label: "Ограда", knownAs: ["Ограда"] }],
       knownPeople: [],
     };
@@ -277,8 +277,9 @@ describe("observational answers (full-master Stage 6 finding)", () => {
       { shell: patched as never, background, scene: scene as never },
     );
     expect(result.answer).toContain("Камни скрыты высокой водой");
-    expect(result.answer).toContain("свежие следы");
     expect(result.answer).toContain("Ограда");
+    expect(result.answer).not.toContain("свежие следы");
+    expect(result.answer).not.toContain("Ты заметил связь");
   });
 
   it("annotates a nearby person with the relation the player has", () => {

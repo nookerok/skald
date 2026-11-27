@@ -76,29 +76,42 @@ function dedupeProse(parts: readonly (string | undefined | null)[]): readonly st
   return out;
 }
 
+/**
+ * One present person as a current-scene clause. A known person is named and
+ * may carry their public role; an unknown person is described only by the
+ * observable portrait (appearance/features). The name and role never leak
+ * merely because a contact entity exists in the projection.
+ */
+function visiblePersonClause(person: MasterTurnSceneContext["knownPeople"][number]): string {
+  const known = person.known !== false;
+  const name = known ? `«${person.label}»` : "незнакомый человек";
+  const features = [
+    ...(person.portrait?.visibleAppearance ?? []),
+    ...(person.portrait?.distinguishingFeatures ?? []),
+  ].map((value) => value.trim()).filter(Boolean);
+  // A public role is remembered knowledge, not a visible feature. It is
+  // shown only for someone the hero already knows.
+  const role = known ? person.portrait?.publicRole?.trim() ?? "" : "";
+  const details = [role, ...features].filter(Boolean);
+  return details.length > 0 ? `${name} — ${details.join("; ")}` : name;
+}
+
 function buildVisibleScene(request: InquiryRequest, context: InquiryReadContext): InquiryAnswerDTO {
   if (request.focus) return buildFocusedScene(request, context);
   const { shell, scene } = context;
-  // Describe what the observer can actually see: the place, the active
-  // situation, the player's own seen knowledge and the last turn's
-  // observations — not just the one-line location label. Objects and people
-  // present in the scene are named so the player knows what is there.
-  const seenKnowledge = shell.knowledge.entries.filter((entry) => entry.category === "seen").slice(0, 3).map((entry) => entry.text);
-  const topics = (scene?.knownTopics ?? []).slice(0, 3).map((topic) => topic.text);
-  const notable = shell.lastTurn?.notable?.slice(0, 2).map((entry) => entry.text) ?? [];
-  const parts = dedupeProse([
-    shell.world.locationDescription,
-    shell.currentSituation?.description,
-    ...seenKnowledge,
-    ...topics,
-    ...notable,
-    shell.lastTurn?.primary?.text,
-  ]).slice(0, 5);
-  const objects = (scene?.visibleObjects ?? []).slice(0, 3).map((object) => object.label);
-  const people = (scene?.knownPeople ?? []).slice(0, 3).map((person) => person.label);
+  // Only the current, perceivable scene: where the hero stands now, the
+  // active situation (if it has been observed) and the objects/people the
+  // scene adapter marks as present. Knowledge, topics, the previous answer and
+  // the journal are deliberately NOT mixed in: memory has its own questions,
+  // and repeating it here makes every look-around read like a recap.
+  const location = scene?.currentLocation?.description?.trim() || shell.world.locationDescription?.trim() || "";
+  const situation = scene?.currentSituation?.description?.trim() || shell.currentSituation?.description?.trim() || "";
+  const parts = dedupeProse([location, situation]).slice(0, 2);
+  const objects = (scene?.visibleObjects ?? []).slice(0, 3).map((object) => object.label.trim()).filter(Boolean);
+  const people = (scene?.knownPeople ?? []).slice(0, 3).map(visiblePersonClause).filter(Boolean);
   const clauses: string[] = [];
   if (objects.length > 0) clauses.push(`В поле зрения: ${objects.map((label) => `«${label}»`).join(", ")}.`);
-  if (people.length > 0) clauses.push(`Рядом: ${people.map((label) => `«${label}»`).join(", ")}.`);
+  if (people.length > 0) clauses.push(`Рядом: ${people.join("; ")}.`);
   const text = [parts.join(" "), ...clauses].filter((part) => part.length > 0).join(" ");
   return answer("visible_scene", text || "В твоих текущих наблюдениях нет ничего, что можно уверенно описать.", shell);
 }
@@ -138,16 +151,38 @@ function focusMatchKey(surface: string): string | null {
   return normalized.length >= 4 ? normalized : null;
 }
 
-/** Observer-safe texts a focus question may quote: shell prose only, never hidden geometry. */
-function focusSearchTexts(shell: GameShellSnapshot): readonly string[] {
-  return [
+/**
+ * Observer-safe prose a focused current-scene question may quote. Only the
+ * present location, the observed situation and present scene referents are
+ * included. Journal answers and Knowledge entries are excluded: a question
+ * about "this thing here" must not become a memory recap or reveal a distant
+ * detail that was observed elsewhere.
+ */
+function currentSceneSearchTexts(
+  shell: GameShellSnapshot,
+  scene: MasterTurnSceneContext | null | undefined,
+): readonly string[] {
+  return dedupeProse([
     shell.world.locationDescription,
     shell.currentSituation?.description,
-    shell.lastTurn?.primary?.text,
-    ...(shell.lastTurn?.notable.slice(0, 2).map((entry) => entry.text) ?? []),
-    ...shell.knowledge.entries.slice(0, 5).map((entry) => entry.text),
-    ...(shell.world.knownRoutes ?? []).flatMap((route) => [route.label, route.detail].filter((value): value is string => typeof value === "string")),
-  ].filter((value): value is string => typeof value === "string" && value.trim().length > 0);
+    scene?.currentLocation?.description,
+    scene?.currentSituation?.description,
+    ...(scene?.visibleObjects ?? []).flatMap((object) => [object.label, object.description]),
+    ...(scene?.knownPeople ?? []).flatMap((person) => [
+      person.label,
+      ...person.knownAs,
+      ...(person.portrait?.visibleAppearance ?? []),
+      ...(person.portrait?.distinguishingFeatures ?? []),
+    ]),
+    ...(scene?.knownRoutes ?? []).flatMap((route) => [route.label]),
+  ]).filter((value) => value.trim().length > 0);
+}
+
+/** Generic ways a player may refer to a present, still-unknown person. */
+const GENERIC_PERSON_FOCUS_PREFIXES: readonly string[] = ["человек", "незнаком", "прохож", "кто"];
+
+function isGenericPersonFocus(key: string): boolean {
+  return GENERIC_PERSON_FOCUS_PREFIXES.some((prefix) => key.startsWith(prefix));
 }
 
 function focusLabel(surface: string): string {
@@ -162,32 +197,49 @@ function focusLabel(surface: string): string {
  * a pure read of the passed snapshot.
  */
 function buildFocusedScene(request: InquiryRequest, context: InquiryReadContext): InquiryAnswerDTO {
-  const { shell } = context;
+  const { shell, scene } = context;
   const label = focusLabel(request.focus?.surface ?? "");
   const key = focusMatchKey(label);
+  const presentPeople = (scene?.knownPeople ?? []).filter((candidate) => candidate.kind === "person");
   // A question about a present person is answered from the observer-safe
-  // portrait: appearance and features are visible; the name only when known.
-  const person = key === null
+  // portrait: appearance and features are visible; the name, public role and
+  // address forms only when the hero already knows the person. A generic
+  // "this person" focus may describe the single unknown person by features.
+  const knownPerson = key === null
     ? undefined
-    : (context.scene?.knownPeople ?? []).find((candidate) =>
-      candidate.kind === "person"
-      && candidate.label !== "Незнакомый человек"
+    : presentPeople.find((candidate) =>
+      candidate.known !== false
       && [candidate.label, ...candidate.knownAs].some((name) => normalizeFocus(name).includes(key)));
+  const unknownPeople = presentPeople.filter((candidate) => candidate.known === false);
+  const genericPerson = key !== null && isGenericPersonFocus(key) && unknownPeople.length === 1
+    ? unknownPeople[0]
+    : undefined;
+  const person = knownPerson ?? genericPerson;
   if (person) {
     const known = person.known !== false;
     const name = known ? `«${person.label}»` : "Незнакомый человек";
     const details = [
+      ...(known && person.portrait?.publicRole ? [person.portrait.publicRole] : []),
       ...(person.portrait?.visibleAppearance ?? []),
       ...(person.portrait?.distinguishingFeatures ?? []),
-      ...(person.portrait?.publicRole ? [person.portrait.publicRole] : []),
-    ];
+    ].map((value) => value.trim()).filter(Boolean);
     const body = details.length > 0 ? details.join("; ") : "в твоих наблюдениях о нём пока нет подробностей";
     const acquaintance = known ? " Ты знаешь этого человека." : " Ты его не знаешь.";
-    const address = person.portrait?.addressForms ?? [];
+    const address = known ? person.portrait?.addressForms ?? [] : [];
     const addressText = address.length > 0 ? ` К нему можно обратиться: ${address.map((form) => `«${form}»`).join(", ")}.` : "";
     return answer("visible_scene", `${name}: ${body}.${acquaintance}${addressText}`, shell);
   }
-  const matched = key === null ? [] : focusSearchTexts(shell)
+  // A present object answers from its own observed description, not from a
+  // re-listing of the scene. This is current evidence, not Journal memory.
+  const object = key === null
+    ? undefined
+    : (scene?.visibleObjects ?? []).find((candidate) =>
+      [candidate.label, ...candidate.knownAs].some((name) => normalizeFocus(name).includes(key)));
+  if (object) {
+    const body = object.description?.trim();
+    return answer("visible_scene", body ? `«${object.label}»: ${body}` : `Ты видишь «${object.label}».`, shell);
+  }
+  const matched = key === null ? [] : currentSceneSearchTexts(shell, scene)
     .filter((text) => normalizeFocus(text).includes(key))
     .slice(0, 2);
   if (matched.length > 0) {
@@ -311,7 +363,10 @@ function personLine(
   const name = known ? `«${person.label}»` : "Незнакомый человек";
   const titled = ordinal ? `${name} (${ordinal})` : name;
   const parts: string[] = [];
-  if (person.portrait?.publicRole) parts.push(person.portrait.publicRole);
+  // A public role is remembered knowledge; an unknown person is described by
+  // observable features only.
+  if (known && person.portrait?.publicRole) parts.push(person.portrait.publicRole);
+  if (person.portrait?.visibleAppearance.length) parts.push(person.portrait.visibleAppearance.join(", "));
   if (person.portrait?.distinguishingFeatures.length) parts.push(person.portrait.distinguishingFeatures.join(", "));
   // Without a portrait, fall back to the relation the player already has.
   if (parts.length === 0 && known) {

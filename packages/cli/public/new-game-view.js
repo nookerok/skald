@@ -206,10 +206,9 @@ function renderEntrypointStep(container) {
     const description = document.createElement("div");
     description.className = "ng-card-desc";
     description.textContent = entrypoint.description;
-    const atmosphere = document.createElement("div");
-    atmosphere.className = "ng-card-question";
-    atmosphere.textContent = entrypoint.atmosphere;
-    card.append(heading, description, atmosphere);
+    // The sensory atmosphere belongs to the one opening replica in the game
+    // dialogue. Showing it again on the selection card would pre-play it.
+    card.append(heading, description);
     const choose = () => {
       // Entrypoints are a radio choice: selecting another start replaces the
       // previous one and a repeated click never clears the selection.
@@ -264,26 +263,22 @@ function renderPrologueStep(container) {
   const scene = document.createElement("article");
   scene.className = "ng-prologue";
   if (firstEntry) {
+    // Before the world exists the player sees only the short setup: who they
+    // are and why they are here. The full scene is one master line in the
+    // game dialogue after creation, never a second preview here.
     const identity = document.createElement("p");
     identity.className = "ng-prologue-location";
     identity.textContent = firstEntry.character.name + " · " + firstEntry.background.title;
-    scene.appendChild(identity);
-    scene.appendChild(textLine("Начало", firstEntry.startingLocation.title + ". " + firstEntry.startingLocation.description));
-    scene.appendChild(textLine("Почему ты здесь", firstEntry.reasonForArrival));
-    scene.appendChild(textLine("Что видно сейчас", firstEntry.visibleSituation));
-    if (firstEntry.sensoryContext.length > 0) scene.appendChild(textLine("Ощущения", firstEntry.sensoryContext.join(" ")));
-    if (firstEntry.knownContact) scene.appendChild(textLine("Знакомый человек", firstEntry.knownContact.name + ". " + firstEntry.knownContact.description));
-    scene.appendChild(textLine("Твой след", firstEntry.personalHook));
+    const setup = document.createElement("p");
+    setup.className = "ng-prologue-setup";
+    setup.textContent = firstEntry.reasonForArrival;
+    scene.append(identity, setup);
   } else {
     const location = document.createElement("p");
     location.className = "ng-prologue-location";
     location.textContent = prologue.locationTitle + " · " + (region?.title || "Бассейн Речного Стража");
     scene.appendChild(location);
     for (const paragraph of prologue.paragraphs) { const node = document.createElement("p"); node.textContent = paragraph; scene.appendChild(node); }
-    const reminder = document.createElement("p");
-    reminder.className = "ng-prologue-hook";
-    reminder.textContent = prologue.backgroundReminder + " " + prologue.openingHook;
-    scene.appendChild(reminder);
   }
   container.appendChild(scene);
   const nav = navigation("Изменить начало", "Начать путь", () => { step = "entrypoint"; window.location.hash = "#/new/entrypoint"; }, beginStory, () => !pendingReq && Boolean(firstEntry || prologue));

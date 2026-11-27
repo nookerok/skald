@@ -92,12 +92,12 @@ export type {
   MasterTurnSceneContext,
   MasterTurnSceneSnapshot,
 } from "./master-turn/observer-context.js";
-export { CHARACTER_BACKGROUNDS, CHARACTER_PRESETS, WORLD_TEMPLATES, getCharacterBackground, getCharacterPreset, getWorldTemplate, listCharacterBackgrounds, listCharacterPresets, listWorldTemplates, listPlayerWorldTemplates, buildBootstrapEvents, listRegionEntrypoints, getRegionEntrypoint, getDefaultRegionEntrypoint, buildPrologue, buildPrologueFromFirstEntry } from "./setup/index.js";
+export { CHARACTER_BACKGROUNDS, CHARACTER_PRESETS, WORLD_TEMPLATES, getCharacterBackground, getCharacterPreset, getWorldTemplate, listCharacterBackgrounds, listCharacterPresets, listWorldTemplates, listPlayerWorldTemplates, buildBootstrapEvents, listRegionEntrypoints, getRegionEntrypoint, getDefaultRegionEntrypoint, buildAuthoredFirstEntry, buildPrologue, buildPrologueFromFirstEntry } from "./setup/index.js";
 export type { CharacterBackground, CharacterPreset, WorldTemplate, WorldTemplateAudience, RegionEntrypoint, PrologueDTO } from "./setup/types.js";
 export type { BootstrapSelection } from "./setup/bootstrap-builder.js";
 export { buildGameShellSnapshot, buildShellDelta } from "./game-shell/index.js";
 export type * from "./game-shell/types.js";
-export { buildPlayerKnowledgePresentation } from "./game-shell/knowledge-view.js";
+export { buildPlayerKnowledgePresentation, STARTUP_KNOWLEDGE_MAX_ENTRIES } from "./game-shell/knowledge-view.js";
 export { arrivalReasonForProfile, buildInquiryAnswer, INQUIRY_QUERY_HANDLERS } from "./inquiry/index.js";
 export type { InquiryAnswerDTO, InquiryReadContext, InquiryQueryHandler, InquiryShownList } from "./inquiry/index.js";
 export { observationLabel, consequenceLabel, situationLabel, relationTargetLabel, relationKindLabel, blockedReasonLabel, operationLabel, relationTargetLabelOrRaw, sanitizePlayerFacingText } from "./game-shell/player-facing.js";
@@ -245,6 +245,7 @@ export type {
 export {
   buildObserverSession,
   buildFirstEntry,
+  buildFirstEntryOpening,
   buildObserverSessionAndSummary,
   buildWorldPresenceSummary,
   buildPresenceDiagnostics,
@@ -257,6 +258,7 @@ export {
   computeBeliefRevision,
   buildDriftReasons,
   STALE_FRESHNESS_THRESHOLD,
+  MAX_OPENING_TEXT,
 } from "./presence/index.js";
 export type * from "./presence/types.js";
 

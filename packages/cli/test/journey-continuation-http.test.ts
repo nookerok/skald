@@ -145,7 +145,7 @@ describe("journey continuation over HTTP (plan_9 §4)", () => {
     }
   });
 
-  it("appends the continuation hint to deterministic action answers without an LLM (plan_9 §10)", async () => {
+  it("does not append an automatic continuation hint to deterministic action answers", async () => {
     const dbPath = join(mkdtempSync(join(tmpdir(), "skald-hint-http-")), "events.sqlite");
     const store = createMultiWorldStore(dbPath);
     try {
@@ -164,12 +164,15 @@ describe("journey continuation over HTTP (plan_9 §4)", () => {
       expect(started.conversationTurn.responseText).not.toContain("Можно продолжить путь к");
       expect(started.conversationTurn.responseText).not.toContain("Можно отправиться в путь к");
 
-      // An action rejected while traveling still leaves the game moving:
-      // the deterministic answer carries the observer-safe continuation.
+      // An action rejected while traveling states the actual outcome. The
+      // old automatic "you can continue" line is gone: the next step must
+      // come from what the player sees and hears, not a repeated hint.
       const rejected = await command("осмотреться", "jh-look");
       expect(rejected.ok).toBe(true);
       expect(rejected.conversationTurn).toBeDefined();
-      expect(rejected.conversationTurn.responseText).toContain("Можно продолжить путь к");
+      expect(rejected.conversationTurn.responseText).toContain("Ты уже в пути");
+      expect(rejected.conversationTurn.responseText).not.toContain("Можно продолжить путь к");
+      expect(rejected.conversationTurn.responseText).not.toContain("Можно расспросить");
 
       expect(throwing.chat).not.toHaveBeenCalled();
     } finally {

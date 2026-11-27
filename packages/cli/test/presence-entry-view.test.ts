@@ -80,12 +80,18 @@ describe("presence-view.js", () => {
     expect(src).not.toContain("presence-continue-btn");
   });
 
-  it("renders the observer-safe first-entry fields and keeps legacy wording out", () => {
+  it("keeps only the short setup on entry and leaves the full opening to the dialogue", () => {
     const presence = code("presence-view.js");
     const onboarding = code("new-game-view.js");
-    for (const field of ["character", "background", "startingLocation", "reasonForArrival", "visibleSituation", "sensoryContext", "knownContact", "personalHook"]) {
+    for (const field of ["character", "background", "startingLocation", "reasonForArrival"]) {
       expect(presence).toContain("firstEntry." + field);
+    }
+    for (const field of ["character", "background", "reasonForArrival"]) {
       expect(onboarding).toContain("firstEntry." + field);
+    }
+    for (const field of ["visibleSituation", "sensoryContext", "knownContact", "personalHook"]) {
+      expect(presence).not.toContain("firstEntry." + field);
+      expect(onboarding).not.toContain("firstEntry." + field);
     }
     expect(presence).not.toContain("Возвращение в мир");
     expect(onboarding).toContain("Начать путь");

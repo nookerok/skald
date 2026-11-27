@@ -108,7 +108,12 @@ function buildObservedObjects(events: readonly DomainEvent[], world: ReadonlyWor
     // region projection contains authored and hidden objects that are not
     // necessarily visible to the player. Only explicit player evidence or a
     // capability-proven accessible item may cross into guidance.
-    if (!accessible && !observedIds.has(object.id)) continue;
+    //
+    // Observation is also local: an object remembered from another location
+    // is not part of the current scene. A carried/accessible item remains
+    // visible wherever the hero goes.
+    const observedHere = observedIds.has(object.id) && object.locationId === world.currentLocationId;
+    if (!accessible && !observedHere) continue;
     if (!object.name.trim()) continue;
     items.push(freeze({ id: object.id, label: object.name, description: object.description }));
   }

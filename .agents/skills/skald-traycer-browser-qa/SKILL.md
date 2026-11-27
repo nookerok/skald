@@ -130,9 +130,17 @@ state-changing control clicked; the report carries the final `mutationCount`.
 - Pending is atomic: while the request is in flight
   `#command-form[aria-busy=true]`, `#command-input.disabled`, `#send-btn.disabled`,
   status text «МАСТЕР отвечает…»; released afterwards.
-- Deterministic answers end with an observer-safe continuation hint; narration
-  shows «МАСТЕР дополняет эту запись…» while pending and replaces the bubble when
+- The first game feed shows one deterministic opening master bubble tied to the
+  initial appearance; a reload re-renders it in place, never a second copy, and
+  it is not presented as the current scene description after later turns.
+- Deterministic answers state the result or honest reason; they do not append
+  an automatic «Можно расспросить / проверить путь» hint. Narration shows
+  «МАСТЕР дополняет эту запись…» while pending and replaces the bubble when
   ready.
+- «Что я вижу?» describes only the current scene (place, observed situation,
+  present objects/people). It does not replay Knowledge, the previous answer or
+  the journal; an unknown person shows observable features, not a hidden name
+  or role.
 - Read-only inquiries never advance `worldTime`; compounds answer every
   understood question in one turn (plan_9 §1).
 - Journey continuation advances exactly one tick and a closed crossing blocks

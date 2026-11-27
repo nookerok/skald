@@ -162,6 +162,17 @@ export interface FirstEntryDTO {
   readonly personalHook: string;
 }
 
+/**
+ * One deterministic master opening line for the initial appearance. It is a
+ * read-side presentation of the authored FirstEntryDTO, never a stored turn,
+ * Event or second Knowledge source. The stable opener key is attached by the
+ * HTTP adapter from the initial `PlayerLocationChanged` event.
+ */
+export interface FirstEntryOpeningDTO {
+  readonly schemaVersion: 1;
+  readonly text: string;
+}
+
 /** Consistent aggregate returned to the entry path. */
 export interface ObserverSessionDTO {
   readonly schemaVersion: 2;

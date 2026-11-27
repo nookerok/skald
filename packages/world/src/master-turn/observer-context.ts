@@ -47,6 +47,12 @@ export interface MasterSceneReferent {
   readonly known?: boolean | undefined;
   /** Person only: the allowed, observer-safe portrait (never the full card). */
   readonly portrait?: MasterScenePortrait | undefined;
+  /**
+   * Object only: the observer-safe description already established by
+   * explicit player evidence. It lets a focused "what do I see?" answer the
+   * current object without falling back to Journal or Knowledge memory.
+   */
+  readonly description?: string | undefined;
 }
 
 /**
@@ -209,6 +215,7 @@ export function buildMasterTurnSceneContext(
       kind: "object" as const,
       label: object.label,
       knownAs: objectAliases(object.id),
+      ...(object.description.trim().length > 0 ? { description: object.description } : {}),
     });
   });
   const objectRefById = new Map<string, string>();
@@ -260,11 +267,13 @@ export function buildMasterTurnSceneContext(
     if (!observerRef) {
       observerRef = `object_${visibleObjects.length + 1}`;
       claimRef(observerRef, { kind: "object", internalId: item.id, label: item.label });
+      const objectDescription = world.objects.get(item.id)?.description?.trim() ?? "";
       visibleObjects.push(freeze({
         observerRef,
         kind: "object" as const,
         label: item.label,
         knownAs: objectAliases(item.id),
+        ...(objectDescription.length > 0 ? { description: objectDescription } : {}),
       }));
       objectRefById.set(item.id, observerRef);
     }

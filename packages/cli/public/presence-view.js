@@ -53,6 +53,9 @@ export function selectPresenceHighlights(session) {
 
 
 function appendFirstEntryContext(panel, firstEntry) {
+  // The entry screen only helps the player continue a broken first launch.
+  // The full opening scene lives once in the game dialogue; showing all of
+  // FirstEntryDTO's blocks here would be a second version of the same intro.
   const section = document.createElement("section");
   section.className = "presence-first-entry";
   section.setAttribute("aria-label", "Начало пути");
@@ -61,36 +64,15 @@ function appendFirstEntryContext(panel, firstEntry) {
   character.textContent = firstEntry.character.name + " — " + firstEntry.background.title;
   section.appendChild(character);
 
-  const summary = document.createElement("p");
-  summary.className = "presence-first-background";
-  summary.textContent = firstEntry.background.summary;
-  section.appendChild(summary);
-
   const location = document.createElement("p");
   location.className = "presence-first-location";
-  location.textContent = firstEntry.startingLocation.title + ". " + firstEntry.startingLocation.description;
+  location.textContent = firstEntry.startingLocation.title;
   section.appendChild(location);
 
-  const blocks = [
-    ["Почему ты здесь", firstEntry.reasonForArrival],
-    ["Что видно сейчас", firstEntry.visibleSituation],
-    ["Ощущения", firstEntry.sensoryContext.join(" ")],
-    ["Знакомый человек", firstEntry.knownContact ? firstEntry.knownContact.name + ". " + firstEntry.knownContact.description : ""],
-    ["Твой след", firstEntry.personalHook],
-  ];
-  for (const [label, value] of blocks) {
-    if (!value) continue;
-    const block = document.createElement("div");
-    block.className = "presence-first-block";
-    const title = document.createElement("h3");
-    title.className = "presence-section-title";
-    title.textContent = label;
-    const text = document.createElement("p");
-    text.className = "presence-first-text";
-    text.textContent = value;
-    block.append(title, text);
-    section.appendChild(block);
-  }
+  const reason = document.createElement("p");
+  reason.className = "presence-first-text";
+  reason.textContent = firstEntry.reasonForArrival;
+  section.appendChild(reason);
   panel.appendChild(section);
 }
 function appendFocusContext(panel, session) {

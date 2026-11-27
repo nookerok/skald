@@ -11,6 +11,7 @@ import {
   buildPlayerGuidance,
   buildGameShellSnapshot,
   buildPlayerKnowledgePresentation,
+  STARTUP_KNOWLEDGE_MAX_ENTRIES,
   buildBeliefModel,
   buildObserverSessionAndSummary,
   buildObserverThreadJournal,
@@ -37,6 +38,8 @@ import {
   localizedPlayerText,
   WorldProjector,
   buildInquiryAnswer,
+  buildAuthoredFirstEntry,
+  buildFirstEntryOpening,
   arrivalReasonForProfile,
   getCharacterBackground,
   getRegionEntrypoint,
@@ -65,7 +68,7 @@ import type { ExecutableIntent, TurnConversationRelation } from "@skald/intent-p
 import type { ResourceExtractionCommand, SpatialWorldProjection } from "@skald/world";
 import { buildMasterTurnSceneContext } from "@skald/world";
 import type { MasterTurnSceneSnapshot } from "@skald/world";
-import { buildGameDirectorContext, buildContinuationHint } from "@skald/world";
+import { buildGameDirectorContext } from "@skald/world";
 import type { GameDirectorContext } from "@skald/world";
 import { getMapDetailAsset } from "./map-detail-catalog.js";
 import {
@@ -559,42 +562,6 @@ function buildGameDirectorForNarration(
   });
 }
 
-/**
- * Continuation hint for deterministic master answers (plan_9 §10 fourth
- * part). Composed from the post-turn state so the answer may leave the
- * game moving without any LLM. A turn whose staged events already started
- * a journey is returned without a hint — its outcome text names the new
- * leg, and a second "you can set out" line would only repeat it.
- * Best-effort: any failure yields null and the answer keeps its exact
- * legacy text. Never throws.
- */
-function deterministicContinuationHint(
-  runtime: WorldRuntime,
-  preEvents: readonly DomainEvent[],
-  stagedEvents: readonly DomainEvent[],
-  projectedWorld: ReadonlyWorld,
-): string | null {
-  if (stagedEvents.some((event) => event.type === "JourneyStarted")) return null;
-  try {
-    const director = buildGameDirectorFromState(runtime, [...preEvents, ...stagedEvents], projectedWorld);
-    if (!director) return null;
-    return buildContinuationHint(director);
-  } catch {
-    return null;
-  }
-}
-
-function isOpeningNarrationWindow(runtime: WorldRuntime, currentIdempotencyKey?: string): boolean {  try {
-    const checkpoint = runtime.store.getObserverCheckpoint(runtime.worldId, "player");
-    if (!checkpoint) return false;
-    const turns = runtime.store.listConversationTurns(runtime.worldId, { limit: 500 });
-    const priorTurns = turns.filter((turn) => turn.idempotencyKey !== currentIdempotencyKey).length;
-    return priorTurns < 3;
-  } catch {
-    return false;
-  }
-}
-
 function historicalWorldAt(events: readonly DomainEvent[], lastEventId: string): { events: readonly DomainEvent[]; world: ReturnType<WorldRuntime["projection"]["getSnapshot"]> } {
   const end = events.findIndex((event) => event.eventId === lastEventId);
   if (end < 0) throw new Error("Narration turn is absent from its captured Event Log");
@@ -646,7 +613,7 @@ export function handleWorldState(runtime: WorldRuntime): JsonResponse {
   const state = toPlayerFacingState(serializeWorldStateFromRuntime(runtime));
   const events = runtime.bus.query();
   const world = runtime.projection.getSnapshot();
-  const knowledge = buildPlayerKnowledgePresentation(events, world, buildBeliefModel(events, world), { startup: world.time === 0, maxEntries: world.time === 0 ? 3 : 100 });
+  const knowledge = buildPlayerKnowledgePresentation(events, world, buildBeliefModel(events, world), { startup: world.time === 0, maxEntries: world.time === 0 ? STARTUP_KNOWLEDGE_MAX_ENTRIES : 100 });
   return json({ ok: true, state, knowledge });
 }
 
@@ -1127,7 +1094,7 @@ async function respondToOnlineTick(
   const shellDelta = buildShellDelta(runtime.bus.query(), runtime.projection.getSnapshot(), buildGuidanceContext(runtime));
   const { journal: observerThreads, delta: observerThreadDelta } = buildObserverThreadsForRuntime(runtime);
   const correlationId = tickResult.tickEvents[0]?.correlationId;
-  const narrativeContext = buildNarrationContext(runtime, pres, runtime.bus.query(), runtime.projection.getSnapshot(), isOpeningNarrationWindow(runtime, idempotencyKey), correlationId);
+  const narrativeContext = buildNarrationContext(runtime, pres, runtime.bus.query(), runtime.projection.getSnapshot(), false, correlationId);
   setNarration({ input, pres, narrativeContext, ...(correlationId ? { correlationId } : {}) });
   const conversationTurn = runtime.store.getConversationTurn(runtime.worldId, idempotencyKey);
   const playerPresentation = toPlayerFacingPresentation(pres);
@@ -1535,7 +1502,7 @@ async function handleWorldCommandInner(runtime: WorldRuntime, input: string, ide
       const storedTurn = runtime.store.getConversationTurn(runtime.worldId, idempotencyKey);
       const cycleTurn = storedTurn ? toConversationTurnDTO(storedTurn) : null;
       const correlationId = cmdResult.events[0]?.correlationId ?? cmdResult.tickEvents[0]?.correlationId;
-      const narrativeContext = buildNarrationContext(runtime, pres, runtime.bus.query(), runtime.projection.getSnapshot(), isOpeningNarrationWindow(runtime, idempotencyKey), correlationId);
+      const narrativeContext = buildNarrationContext(runtime, pres, runtime.bus.query(), runtime.projection.getSnapshot(), false, correlationId);
       narrationTurn = { input, pres, narrativeContext, ...(correlationId ? { correlationId } : {}) };
       const cyclePresentation = toPlayerFacingPresentation(pres);
       return json({
@@ -1658,7 +1625,7 @@ export async function handleOfflineCommand(runtime: WorldRuntime, body: unknown)
       const shellDelta = buildShellDelta(runtime.bus.query(), runtime.projection.getSnapshot(), buildGuidanceContext(runtime));
       const { journal: observerThreads, delta: observerThreadDelta } = buildObserverThreadsForRuntime(runtime);
       const correlationId = cmdResult.events[0]?.correlationId ?? cmdResult.tickEvents[0]?.correlationId;
-      const narrativeContext = buildNarrationContext(runtime, pres, runtime.bus.query(), runtime.projection.getSnapshot(), isOpeningNarrationWindow(runtime, idempotencyKey), correlationId);
+      const narrativeContext = buildNarrationContext(runtime, pres, runtime.bus.query(), runtime.projection.getSnapshot(), false, correlationId);
       narrationTurn = { input, pres, narrativeContext, ...(correlationId ? { correlationId } : {}) };
       const offlineTurn = runtime.store.getConversationTurn(runtime.worldId, idempotencyKey);
       const offlinePresentation = toPlayerFacingPresentation(pres);
@@ -1696,6 +1663,46 @@ export async function handleOfflineCommand(runtime: WorldRuntime, body: unknown)
 
 // --- Read endpoints ---
 
+/**
+ * Deterministic one-line opening for the hero's initial appearance.
+ *
+ * The anchor is the first `PlayerLocationChanged` event, not the journal
+ * length, the observer checkpoint or the first N turns. The text is rebuilt
+ * from authored background/entrypoint data, so a reload returns the same
+ * line and never records a second turn, Event or player replica. Returns
+ * null for legacy saves without authored background/entrypoint metadata.
+ */
+function buildWorldOpening(
+  runtime: WorldRuntime,
+  events: readonly DomainEvent[],
+): { schemaVersion: 1; openingKey: string; text: string } | null {
+  try {
+    const record = runtime.store.getWorldRecord(runtime.worldId);
+    const profile = record?.characterId ? runtime.store.getCharacterProfile(record.characterId) : null;
+    const backgroundId = profile?.background_id?.trim() ?? "";
+    const entrypointId = record?.entrypointId?.trim() ?? "";
+    const characterName = record?.characterName?.trim() ?? "";
+    if (!characterName || !backgroundId || !entrypointId) return null;
+    const background = getCharacterBackground(backgroundId);
+    const entrypoint = getRegionEntrypoint(entrypointId);
+    if (!background || !entrypoint) return null;
+    const appearance = events.find((event) => {
+      if (event.type !== "PlayerLocationChanged") return false;
+      return (event.payload as { locationId?: unknown }).locationId === entrypoint.locationId;
+    });
+    if (!appearance) return null;
+    const opening = buildFirstEntryOpening(buildAuthoredFirstEntry({ characterName, background, entrypoint }));
+    if (!opening.text.trim()) return null;
+    return {
+      schemaVersion: 1 as const,
+      openingKey: readSideHandle("opening", appearance.eventId),
+      text: opening.text,
+    };
+  } catch {
+    return null;
+  }
+}
+
 export function handleWorldJournal(runtime: WorldRuntime, url: URL): JsonResponse {
   const events = runtime.bus.query();
   const journal = buildTurnJournal(events);
@@ -1727,6 +1734,9 @@ export function handleWorldJournal(runtime: WorldRuntime, url: URL): JsonRespons
   const hasMore = eligible.length > page.length;
   const nextBefore = hasMore ? page[page.length - 1]!.worldTime : null;
   const nextBeforeTurn = hasMore ? readSideHandle("turn", page[page.length - 1]!.turnId) : null;
+  // The opening belongs at the beginning of the chronicle. It is returned
+  // only when this page reaches that beginning, never above a later page.
+  const opening = hasMore ? null : buildWorldOpening(runtime, events);
 
   // Merge non-authoritative literary narrations (ADR-0024 "МАСТЕР" voice) from the
   // read-side table so the chronicle shows the D&D-style narration for each turn,
@@ -1767,7 +1777,7 @@ export function handleWorldJournal(runtime: WorldRuntime, url: URL): JsonRespons
   const conversationHasMore = conversationRows.length === conversationLimitP.value;
   const conversationNextBefore = conversationHasMore ? conversationRows[0]?.turnSeq ?? null : null;
 
-  return json({ ok: true, turns: toPlayerFacingJournalTurns(turns), conversationTurns, conversationNextBefore, conversationHasMore, threads: toPlayerFacingThreads(journal.threads), worldTime: journal.worldTime, nextBefore, nextBeforeTurn, hasMore });
+  return json({ ok: true, turns: toPlayerFacingJournalTurns(turns), conversationTurns, conversationNextBefore, conversationHasMore, threads: toPlayerFacingThreads(journal.threads), worldTime: journal.worldTime, nextBefore, nextBeforeTurn, hasMore, ...(opening ? { opening } : {}) });
 }
 
 export function handleWorldDiscoveries(runtime: WorldRuntime): JsonResponse {
@@ -2384,7 +2394,6 @@ export async function runCommandCycleForRuntime(
           worldTimeBefore,
           stagedEvents,
           projectedWorld,
-          continuationHint: deterministicContinuationHint(runtime, preEvents, stagedEvents, projectedWorld),
           ...(memory?.continuationLink || actionFocus.length > 0 || goal !== null ? {
             contextMetadata: buildTurnMemoryMetadata({
               focus: actionFocus,
@@ -2663,7 +2672,6 @@ async function runValidatedMasterTurnResponse(
           const draftCorrelation = staged.find((event) => event.correlationId.startsWith("cmd-"))?.correlationId
             ?? staged[staged.length - 1]?.correlationId
             ?? `cmd-${projectedWorld.time}`;
-          const continuationHint = deterministicContinuationHint(runtime, preEvents, staged, projectedWorld);
           if (kind === "mixed") {
             mixedDraft.readings = mixedQuestion
               ? executePlanQuestionRound(runtime, mixedQuestion, {
@@ -2691,7 +2699,6 @@ async function runValidatedMasterTurnResponse(
               inquiries: postInquiries,
               deferred,
               questionStatements,
-              continuationHint,
               contextMetadata: planMemory,
             });
             // Legacy inquiry answers and deferred-clause notes do not have
@@ -2717,7 +2724,6 @@ async function runValidatedMasterTurnResponse(
               worldTimeBefore,
               stagedEvents: staged,
               projectedWorld,
-              continuationHint,
               contextMetadata: planMemory,
             });
           }
@@ -2729,7 +2735,6 @@ async function runValidatedMasterTurnResponse(
             worldTimeBefore,
             stagedEvents: staged,
             projectedWorld,
-            continuationHint,
             contextMetadata: planMemory,
           });
         },
@@ -2768,7 +2773,7 @@ async function runValidatedMasterTurnResponse(
   const narrationPending = runtime.router !== null && (kind !== "mixed" || mixedDraft.narration !== undefined);
   if (narrationPending) {
     const narrativeContext = mixedQuestion ? undefined
-      : buildNarrationContext(runtime, pres, runtime.bus.query(), worldAfter, isOpeningNarrationWindow(runtime, idempotencyKey), correlationId);
+      : buildNarrationContext(runtime, pres, runtime.bus.query(), worldAfter, false, correlationId);
     setNarration({
       input, pres, narrativeContext,
       ...(correlationId ? { correlationId } : {}),

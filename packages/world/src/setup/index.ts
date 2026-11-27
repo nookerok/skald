@@ -4,7 +4,8 @@ export { WORLD_TEMPLATES, getWorldTemplate, listWorldTemplates, listPlayerWorldT
 export { buildBootstrapEvents } from "./bootstrap-builder.js";
 export type { BootstrapSelection } from "./bootstrap-builder.js";
 export { listRegionEntrypoints, getRegionEntrypoint, getDefaultRegionEntrypoint } from "./entrypoints.js";
-export { buildPrologue, buildPrologueFromFirstEntry } from "./prologue.js";
+export { buildAuthoredFirstEntry, buildPrologue, buildPrologueFromFirstEntry } from "./prologue.js";
+export type { AuthoredFirstEntryInput } from "./prologue.js";
 
 export { buildBackgroundNarrativeContext, buildNarrativeAdapterContext } from "./background-context.js";
 export type {

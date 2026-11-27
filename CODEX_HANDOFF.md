@@ -1,3 +1,49 @@
+# First five minutes slice (2026-11-27, local uncommitted)
+
+- Worktree `/home/nook/workspaces/skald-first5`, branch
+  `first-five-minutes`, based on `4e76618`. Nothing committed, pushed or
+  deployed.
+- One deterministic master opening line now lives in the game dialogue, tied
+  to the initial `PlayerLocationChanged` event and authored background /
+  entrypoint data. It is a read-side `opening` field on the journal response,
+  not a ConversationTurn: no Event, no world time and no fake player replica.
+  The same line is rebuilt on reload and is returned only while the loaded
+  page reaches the world's first turn. The pre-creation prologue preview and
+  the interrupted-entry screen now show only the short identity + arrival
+  reason; the full scene is not pre-played.
+- The opening composes `arrivalScene` + `atmosphere` + the authored local
+  contact. Verified for `southern_borough_arrival` and
+  `river_waystation_arrival`; the contact hook is reachable through the
+  existing `«Подойти к старосте»` / `«Подойти к перевозчику»` path, with no
+  parser vocabulary added.
+- `visible_scene` now reads only the current location, observed situation,
+  present objects and present people. It no longer mixes `knownTopics`,
+  Knowledge entries, the previous answer or `lastTurn`. Unknown people show
+  observable features only; public role and address forms require
+  acquaintance. Focused questions answer the named present object from its
+  observed description. Observed objects from another location are no longer
+  carried into the current scene.
+- Removed the first-three-turns background reminder (`openingWindow` is never
+  enabled in production) and the automatic «Можно расспросить / проверить
+  путь» continuation hint from deterministic answers. The narrator prompt now
+  says to answer the replica first, not to retell Knowledge/Map/Journal and
+  not to append an action menu; the explicit hint capability remains
+  available for a future request-driven path.
+- Startup Knowledge now keeps five entries instead of three, so the authored
+  skill (e.g. careful copying of an old inscription) remains available on the
+  first screen.
+- Validation: `npm run validate` PASS, 267 files, 3482 passed / 1 skipped.
+- Browser QA (local WSL scratch server, Traycer in-app browser; the fixed
+  NTFS Codex runner was NOT used because this session has no Codex
+  thread-messaging tool): both starts, opening, free «Что я вижу?», reload,
+  contact approach, zero console errors, no horizontal overflow at 800×702,
+  composer and 44px tabs measured. Screenshot and JSON report:
+  `C:\Temp\opencode\skald-qa\first-five-minutes-browser-2026-11-27.json`.
+  Mobile 390×844 and the five-minute human playtest were NOT run and remain
+  separate gates; overall browser QA is `blocked`, not a full acceptance.
+- Next: run the 390×844 mobile pass and the five-minute human test, then
+  decide whether to commit this slice.
+
 # Dialogue layout release (2026-11-27)
 
 - Scope: viewport-bounded dialogue history, reachable composer, 44px

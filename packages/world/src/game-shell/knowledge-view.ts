@@ -27,6 +27,14 @@ export function buildKnowledgeSummary(model: BeliefModel): KnowledgeSummary {
 
 type KnowledgeOptions = { readonly maxEntries?: number; readonly startup?: boolean };
 
+/**
+ * Startup knowledge is deliberately short but must still include the hero's
+ * authored skill alongside the first seen/told/inferred facts. Three entries
+ * were not enough once the region bootstrap added an early inference; five
+ * keeps the first Knowledge view useful without turning it into a codex.
+ */
+export const STARTUP_KNOWLEDGE_MAX_ENTRIES = 5;
+
 const SAFE_LATIN = /[A-Za-z]{4,}/;
 const TECHNICAL = /(?:^|[\s:_-])(?:event|object|entity|item|location|relation|pattern|belief|claim|source|evidence|unknown)[\s:_-]/i;
 const INTERNAL_TOKEN = /(?:^|\s)[a-z]{2,}[a-z0-9]*[#:_-][a-z0-9_:#-]*(?:$|\s)/i;

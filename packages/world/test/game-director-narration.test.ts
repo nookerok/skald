@@ -205,7 +205,9 @@ describe("narrateTurnLLM with gameDirector", () => {
     expect(user.gameDirector.lastPlayerUtterance).toBe("Иду на восток по тропе");
     expect(user.gameDirector.currentScene.locationName).toBe("Тропа");
     expect(user.gameDirector.sceneRhythm.question).toBe("дойти до Речного Стража");
-    expect(messages[0]!.content).toContain("четыр");
+    expect(messages[0]!.content).toContain("сначала ответь на реплику");
+    expect(messages[0]!.content).not.toContain("четырёх частей");
+    expect(messages[0]!.content).toContain("Не добавляй список возможных действий");
   });
   it("rejects prose that loses the outcome with a quality deterministic fallback", async () => {
     const router = await mockRouter(narrationJson("Тихое озеро спит под луной."));
