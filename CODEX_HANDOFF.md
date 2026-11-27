@@ -14,8 +14,10 @@
 - Post-deploy scratch smoke `world-6a595901-d625-4500-b8f9-ca955731afb6`:
   opening present and stable after reload; `«Что я вижу?»` zero-time; approach
   0→1 then 1→2; same-key replay `replayed: true`; different body under the same
-  key 409. The scratch world is now the most recent `/api/continue` target;
-  clean it up or reselect the player's world deliberately. It is not canonical.
+  key 409. After the smoke the scratch world was soft-archived through
+  `admin/run-world-retention.ts` (dry-run selected exactly it), and
+  `/api/continue` returned to the previous active world
+  `world-6b964765-2aec-4fa6-80f4-8c49e446a98c`.
 - Post-deploy Traycer browser check at 800×700: interrupted-entry screen shows
   only the short setup; game feed has exactly one opening bubble; no console
   errors; no horizontal overflow; composer and the three player-space tabs
@@ -63,9 +65,8 @@
   `C:\Temp\opencode\skald-qa\first-five-minutes-browser-2026-11-27.json`.
   Mobile 390×844 and the five-minute human playtest were NOT run and remain
   separate gates; overall browser QA is `blocked`, not a full acceptance.
-- Next: run the 390×844 mobile pass and the five-minute human test; clean up
-  the scratch smoke world; and repair the installed updater path before the
-  next release.
+- Next: run the 390×844 mobile pass and the five-minute human test; and repair
+  the installed updater path before the next release.
 
 # Dialogue layout release (2026-11-27)
 
