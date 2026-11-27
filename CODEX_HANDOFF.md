@@ -1,8 +1,30 @@
-# First five minutes slice (2026-11-27, local uncommitted)
+# First five minutes slice (2026-11-27, deployed)
 
 - Worktree `/home/nook/workspaces/skald-first5`, branch
-  `first-five-minutes`, based on `4e76618`. Nothing committed, pushed or
-  deployed.
+  `first-five-minutes`, based on `4e76618`. Committed as `402af8e`, pushed to
+  `origin/main`, and deployed to the Orange Pi at `402af8e` on 2026-11-27.
+- Deployment note: `/usr/local/bin/update-orange-pi.sh` was absent on the
+  device (backup/restore/healthcheck helpers were present). The updater was
+  run directly as `nooker` from `packages/cli/deploy/update-orange-pi.sh`;
+  it created a verified pre-update backup and completed all gates. Restore the
+  installed updater via the installer when convenient.
+- Post-deploy: repository clean at `402af8e`; `skald.service` and all three
+  timers active; `/api/health` 200; AI readiness `degraded but playable`;
+  live intent/narration contract passed.
+- Post-deploy scratch smoke `world-6a595901-d625-4500-b8f9-ca955731afb6`:
+  opening present and stable after reload; `«Что я вижу?»` zero-time; approach
+  0→1 then 1→2; same-key replay `replayed: true`; different body under the same
+  key 409. The scratch world is now the most recent `/api/continue` target;
+  clean it up or reselect the player's world deliberately. It is not canonical.
+- Post-deploy Traycer browser check at 800×700: interrupted-entry screen shows
+  only the short setup; game feed has exactly one opening bubble; no console
+  errors; no horizontal overflow; composer and the three player-space tabs
+  measure 44px. Mobile 390×844 and the five-minute human playtest remain
+  unrun and are still separate gates.
+- Provider note: one `opencode_server_session_cleanup` ERROR appeared after a
+  failed transient generation; health and the live intent contract stayed
+  green. Treat it as pre-existing cleanup noise pending provider investigation,
+  not as this deployment's failure.
 - One deterministic master opening line now lives in the game dialogue, tied
   to the initial `PlayerLocationChanged` event and authored background /
   entrypoint data. It is a read-side `opening` field on the journal response,
@@ -41,8 +63,9 @@
   `C:\Temp\opencode\skald-qa\first-five-minutes-browser-2026-11-27.json`.
   Mobile 390×844 and the five-minute human playtest were NOT run and remain
   separate gates; overall browser QA is `blocked`, not a full acceptance.
-- Next: run the 390×844 mobile pass and the five-minute human test, then
-  decide whether to commit this slice.
+- Next: run the 390×844 mobile pass and the five-minute human test; clean up
+  the scratch smoke world; and repair the installed updater path before the
+  next release.
 
 # Dialogue layout release (2026-11-27)
 
