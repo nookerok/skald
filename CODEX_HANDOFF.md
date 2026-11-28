@@ -1,3 +1,31 @@
+# Compound action clarification fix (2026-11-28, deployed)
+
+- Live failure: the newest player world `world-55d8ac90-fca5-4abf-ad64-ea63262f743a`
+  («Пик», river_waystation) stayed at time 0 after «подхожу к перевозчику и
+  здороваюсь» twice. The Director returned `kind:"mixed"` with a valid action
+  proposal plus an illegal conversation `response`; `response: only allowed for
+  conversation` invalidated the decision, and the fail-closed live path produced
+  the generic «Скажи, чего ты хочешь добиться первым» clarification. The
+  understandable approach was never executed.
+- Fix `fb03142`: drop a conversation `response` copied onto a non-conversation
+  decision before validation; if a remaining `mixed` proposal is still invalid
+  (no question/supporting clause), use the parser's specific compound
+  clarification («подхожу к перевозчику» / «здороваюсь») instead of the generic
+  fallback. The Director prompt now states that `response` is conversation-only;
+  redundant prompt wording was removed to stay below the OpenCode byte cap.
+- Validation: `npm run validate` PASS. Deployed to the Orange Pi at `fb03142`;
+  services and timers active, health 200, AI degraded/playable, live intent
+  contract passed.
+- Live post-deploy check on scratch
+  `world-3d448698-c7fa-402f-8708-4382580efe1f`: the exact compound replica now
+  returns the specific clarification with both fragments; the follow-up
+  «подхожу к перевозчику» executes the approach and advances time 0→1. The
+  scratch world was soft-archived; `/api/continue` returned to
+  `world-6b964765-2aec-4fa6-80f4-8c49e446a98c`.
+- The player's «Пик» world was not mutated by this check. It still has the two
+  old generic clarification turns at time 0; the next correctly spelled
+  compound replica uses the new fallback, and a follow-up action can proceed.
+
 # First five minutes slice (2026-11-27, deployed)
 
 - Worktree `/home/nook/workspaces/skald-first5`, branch
