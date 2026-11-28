@@ -1,4 +1,54 @@
-# Master reply publication and addressee continuity (local candidate)
+# Master reply publication and addressee continuity (2026-11-29, deployed)
+
+- Candidate `4ec47af` implemented one complete master card per accepted turn
+  (no provisional draft), exact pending publication, durable fallback, and
+  dialogue-addressee continuity for shared ferryman labels. Local validation:
+  `npm run validate` PASS at Node v22.23.1, 269 files, 3500 passed / 1 skipped.
+- Published fast-forward `2860d5c..4ec47af`; deployed with the installed
+  `/usr/local/bin/update-orange-pi.sh` as `nooker`. Previous commit
+  `b5a13ca8ed1c56372479a2ae5a7af6afb32032c5`; backup
+  `/home/nooker/skald-data/backups/backup-b5a13ca8ed1c56372479a2ae5a7af6afb32032c5-pre-update-20261129-000722.sqlite`
+  (75M, verified). Remote `main` is clean at `4ec47af`, Node is
+  `v22.23.1`, `skald.service` plus all three timers are active, health is 200,
+  SQLite `integrity_check` is `ok`, and the live intent/narration contract
+  passed. `/api/continue` resolves to `world-6b666e40-7674-4325-9665-c8a5d794f404`.
+- Official fixed-runner job `master-reply-live-20261129-66c69ac7` (runToken
+  `f2cd339d8ff4c1f681471ebeef90b2325bbd4543598dcba4`) completed with a verified
+  receipt: **FAIL**, 8 mutations (1 scratch world, 1 presence, 6 submission
+  attempts / 5 accepted, 2 reloads), scratch
+  `world-3d711f91-dee4-4207-821b-87fff80e8fac`, time 0/event 66 → time 1/event
+  75. It used a reduced ACK because the CUA surface has no console capture.
+  Report JSON SHA-256 `260b49b45b751a54bc781a8ff4123836ac77f11332af540c1afa1074eeb9f7cc`;
+  Markdown SHA-256 `48180fb6e6d5c7ca4f42d55fa09682d309ade9e7fbb5c1ebbe0ce4f18d0b2ace`.
+- The official FAIL is not a product regression on the requested proof:
+  - It marked pending UI FAIL because its snapshot looked for the player replica
+    among `.chat-turn` cards. An independent recheck on the same scratch world
+    using `.chat-intent` observed the player replica, «Мастер отвечает…», a
+    locked composer and no draft master card; after ready exactly one new master
+    card appeared and the composer unlocked. Supplemental evidence:
+    `C:\Temp\opencode\skald-qa\master-reply-live-20261129-66c69ac7-supplemental.json`.
+  - The compound request «подхожу к перевозчику и здороваюсь с ним» did not ask
+    «К кому именно?», addressed «Перевозчик у переправы», advanced 0→1 once and
+    reported the greeting as unperformed (journal seq 325).
+  - «Перевозчик, что вы ели вчера?» and the no-name follow-up both stayed with
+    «Перевозчик у переправы» (seq 326/327); «Ночной перевозчик, …?» switched to
+    «Ночной перевозчик» (seq 328); «Что я вижу?» was a master `inquiry_answer`
+    at time 1/event 75 (seq 329). No pure question advanced time or events.
+  - Desktop: one reply card, Georgia 16px / 25.92px, no world summary, no
+    horizontal overflow; screenshots captured. Mobile 390×844 measured no
+    horizontal overflow and ≥44px touch targets, but the mobile screenshot was
+    blocked and the final card sat below the visible feed viewport; pixel review
+    and the final mobile visibility assertion remain unverified. The fixed
+    runner therefore keeps browser/visual FAIL, not PASS.
+- Old canonical world `world-55d8ac90-fca5-4abf-ad64-ea63262f743a` was only read;
+  it remains time 1/event 75 with seq 312/313 still the old generic
+  clarifications. No command was sent to it.
+- Scratch world `world-3d711f91-dee4-4207-821b-87fff80e8fac` was soft-archived
+  after the run. Remaining follow-up: fix the runner's pending selector
+  (`.chat-intent` vs `.chat-turn`) and re-check mobile final-card visibility with
+  a real mobile screenshot before claiming visual PASS.
+
+# Master reply publication and addressee continuity (local candidate, superseded)
 
 - Orange Pi was checked read-only at `b5a13ca`: service active and health 200.
   The recent player transcript confirmed the repeated shared-role clarification.
@@ -15,6 +65,8 @@
   shared approach/vocative, and explicit alternate addressee.
 - Commit, push, deployment and browser/mobile acceptance of this candidate
   are separate from its local verification.
+
+# Narration settlement fix (2026-11-28, deployed)
 
 # Narration settlement fix (2026-11-28, deployed)
 
