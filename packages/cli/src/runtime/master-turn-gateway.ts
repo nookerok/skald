@@ -2100,6 +2100,14 @@ function failClosedLiveDirectorFallback(
     && clauses.unknown.length === 0) {
     return { status: "inquiry", inquiry: classification.inquiry };
   }
+  // A parser-detected compound keeps its specific fragments when the live
+  // Director cannot produce a valid decision. The production failure was a
+  // natural «подхожу к перевозчику и здороваюсь»: the model returned a
+  // non-conversation decision with an illegal `response`, and the generic
+  // fallback asked the player to rephrase the whole replica. The parser
+  // already knows the two understandable actions; ask which one comes first.
+  const deterministicClarification = clarificationFromDeterministic(deterministic);
+  if (deterministicClarification?.status === "clarification") return deterministicClarification;
   return replicaAsksQuestion(input)
     ? questionClarificationFallback(options)
     : genericFallback(options);

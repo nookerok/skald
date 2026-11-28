@@ -358,6 +358,52 @@ describe("master turn gateway V2", () => {
     expect(router.chat).toHaveBeenCalled();
   });
 
+  it("keeps the specific compound clarification when the live Director returns an invalid mixed response", async () => {
+    const previous = process.env["GM_DIRECTOR_LIVE"];
+    process.env["GM_DIRECTOR_LIVE"] = "1";
+    try {
+      const snap = citySnapshot();
+      // Exact production shape: an action+greeting mixed decision carrying
+      // an illegal conversation `response`. The closed alias drops that one
+      // field, but a `mixed` proposal with no question/supporting clause is
+      // still invalid; the fallback must keep the parser's two understandable
+      // fragments instead of asking the player to rephrase everything.
+      const router = routerReturning(JSON.stringify({
+        schemaVersion: 2,
+        addressee: { kind: "npc", handle: stableActorHandle("person_1") },
+        kind: "mixed",
+        proposal: {
+          schemaVersion: 2,
+          kind: "mixed",
+          primaryIntent: { kind: "legacy", operation: "approach", sourceText: "подхожу к архивисту" },
+          supportingClauses: [],
+          target: { role: "target", surface: "архивисту" },
+          referents: [{ role: "target", surface: "архивисту" }],
+        },
+        response: { segments: [{ kind: "social", act: "greeting" }] },
+      }));
+
+      const result = await interpretMasterTurn("подхожу к архивисту и приветствую его", snap, router, {
+        gmDirectorTurnKey: "intent-compound-live-invalid",
+      });
+
+      expect(router.chat).toHaveBeenCalledTimes(1);
+      expect(result.status).toBe("clarification");
+      if (result.status !== "clarification") return;
+      expect(result.question).toBe(
+        "Что именно ты хочешь сделать: «подхожу к архивисту» или «приветствую его»?",
+      );
+      expect(result.options.map((option) => option.label)).toEqual([
+        "подхожу к архивисту",
+        "приветствую его",
+      ]);
+      expect(result.question).not.toContain("Скажи, чего ты хочешь добиться первым");
+    } finally {
+      if (previous === undefined) delete process.env["GM_DIRECTOR_LIVE"];
+      else process.env["GM_DIRECTOR_LIVE"] = previous;
+    }
+  });
+
   it("resolves a model-declared ambiguity when the scene names exactly one candidate", async () => {
     // The model hedged ("Архивист или Смотритель?"), but the server owns
     // referent binding: the surface names ONE visible person, so the turn

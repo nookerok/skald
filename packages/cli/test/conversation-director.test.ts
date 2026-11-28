@@ -392,6 +392,33 @@ describe("normalizeDecisionShape", () => {
     const bare = normalizeDecisionShape({ schemaVersion: 1, addressee: "e1", kind: "conversation" }) as Record<string, unknown>;
     expect(bare["addressee"]).toBe("e1");
   });
+
+  it("drops a conversation response copied onto an action decision before validation", () => {
+    const raw = {
+      schemaVersion: 2,
+      addressee: { kind: "gm" },
+      kind: "action",
+      proposal: {
+        schemaVersion: 2,
+        kind: "action",
+        primaryIntent: { kind: "legacy", operation: "wait", sourceText: "жду" },
+        supportingClauses: [],
+        referents: [],
+      },
+      response: { segments: [{ kind: "social", act: "greeting" }] },
+    };
+    const normalized = normalizeDecisionShape(raw) as Record<string, unknown>;
+    expect(normalized).not.toHaveProperty("response");
+    expect(validateGmTurnDecision(normalized, { allowedHandles: [] }).ok).toBe(true);
+
+    const conversation = {
+      schemaVersion: 2,
+      addressee: { kind: "gm" },
+      kind: "conversation",
+      response: { segments: [{ kind: "social", act: "greeting" }] },
+    };
+    expect(normalizeDecisionShape(conversation)).toHaveProperty("response");
+  });
 });
 
 describe("scoreGmCorpus", () => {

@@ -163,10 +163,19 @@ export function extractJsonObject(text: string): unknown | null {
 }
 
 /**
- * Closed normalization of two observed wire aliases: addressee strings for
- * `gm`/`meta`, and a plain clarification string instead of `{ question }`.
+ * Closed normalization of observed wire aliases: addressee strings for
+ * `gm`/`meta`, a plain clarification string instead of `{ question }`, and a
+ * conversation `response` copied onto a non-conversation decision.
+ *
+ * The third alias is a live model mistake: a natural «подхожу к перевозчику и
+ * здороваюсь» produced a `mixed` decision with a valid action proposal AND a
+ * social `response`. The contract allows `response` only for `conversation`,
+ * so the whole decision was rejected and the player got a generic
+ * clarification loop. Dropping that one illegal field lets the understandable
+ * action execute; the greeting is simply not separately rendered.
+ *
  * The normalized result still goes through the full contract validator; this
- * does not relax semantic, handle, or field validation.
+ * does not relax semantic, handle, proposal or other field validation.
  */
 export function normalizeDecisionShape(raw: unknown): unknown {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return raw;
@@ -185,6 +194,10 @@ export function normalizeDecisionShape(raw: unknown): unknown {
   if (normalized["kind"] === "clarification" && typeof clarification === "string") {
     const question = clarification.trim();
     if (question.length > 0) normalized = { ...normalized, clarification: { question } };
+  }
+  if (normalized["kind"] !== "conversation" && "response" in normalized) {
+    const { response: _response, ...withoutResponse } = normalized;
+    normalized = withoutResponse;
   }
   return normalized === decision ? raw : normalized;
 }
