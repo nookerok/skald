@@ -57,6 +57,20 @@ export function composerStateAfterSubmit(outcome) {
   return COMPOSER.IDLE;
 }
 
+/**
+ * Pure policy for the end of a narration poll. Every terminal narration
+ * status releases the waiting composer; only a ready narration reports that
+ * the chronicle was supplemented, because unavailable/not_requested have no
+ * new prose to show. Returning the status text lets the caller clear the
+ * stale «МАСТЕР дополняет эту запись…» line in the same render cycle.
+ */
+export function composerNarrationSettlement(status) {
+  return {
+    state: COMPOSER.IDLE,
+    statusText: status === "ready" ? "Запись дополнена" : "Готов",
+  };
+}
+
 /** Applies one composer state atomically. Unknown states fall back to idle. */
 export function setComposerState(state) {
   const normalized = KNOWN.has(state) ? state : COMPOSER.IDLE;

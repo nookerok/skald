@@ -13,7 +13,7 @@ import { initExitFlow, requestLeave, isExitInProgress } from "./presence-exit-co
 import { renderStatus, renderJournalStatus } from "./status-view.js";
 import { createInitialState, transition, CMD } from "./client-state.js";
 import { keepPendingVisible } from "./ui-state.js";
-import { setComposerState, composerStateAfterSubmit, COMPOSER } from "./composer-state.js";
+import { setComposerState, composerStateAfterSubmit, composerNarrationSettlement, COMPOSER } from "./composer-state.js";
 import { loadObserverMap } from "./map-client.js";
 import { renderLivingWorldMap } from "./living-world-shell.js";
 
@@ -23,6 +23,7 @@ let currentWorldId = null;
 let lastKnownRevision = 0;
 let latestJournal = null;
 let journalRequestGeneration = 0;
+let narrationOwner = null;
 
 /**
  * Server-driven narration polling (ADR-0024 "МАСТЕР" voice). The journal DTO now
@@ -34,6 +35,19 @@ let journalRequestGeneration = 0;
 const narrationPoll = createNarrationPoll({
   intervalMs: 4000,
   watchdogMs: 150000,
+  onStopped: ({ sessionId, status }) => {
+    // The poll is the only owner of the settlement edge: without it the
+    // composer kept «МАСТЕР дополняет эту запись…» forever even after the
+    // journal reported the turn as ready. Ignore a settlement from a session
+    // that a newer command already replaced.
+    const owner = narrationOwner;
+    if (!owner || owner.sessionId !== sessionId) return;
+    narrationOwner = null;
+    if (!owner.ownsComposer) return;
+    const settlement = composerNarrationSettlement(status);
+    setComposerState(settlement.state);
+    renderShellConnection("ready", settlement.statusText);
+  },
 });
 
 async function narrationPollTick({ worldId, targetWorldTime, targetNarrationHandle }) {
@@ -49,12 +63,14 @@ async function narrationPollTick({ worldId, targetWorldTime, targetNarrationHand
   );
 }
 
-function scheduleNarrationRefresh(routerAvailable, targetWorldTime, targetNarrationHandle) {
+function scheduleNarrationRefresh(routerAvailable, targetWorldTime, targetNarrationHandle, { ownsComposer = false } = {}) {
   if (!routerAvailable || !Number.isFinite(targetWorldTime)) {
     narrationPoll.stop();
+    narrationOwner = null;
     return;
   }
-  narrationPoll.start(narrationPollTick, { worldId: currentWorldId, targetWorldTime, targetNarrationHandle });
+  const session = narrationPoll.start(narrationPollTick, { worldId: currentWorldId, targetWorldTime, targetNarrationHandle });
+  narrationOwner = { sessionId: session.generation, ownsComposer };
 }
 
 function renderOfflineBanner(text) {
@@ -176,6 +192,10 @@ function renderIntentClarification(intent, body) {
 }
 async function handle(input, overrideKey) {
   if (!interactionReady || state.command === CMD.PENDING || isExitInProgress()) return;
+  // A new command supersedes the previous turn's narration poll; leaving it
+  // armed could let its settlement overwrite this command's status line.
+  narrationPoll.stop();
+  narrationOwner = null;
   const key = overrideKey || createRequestKey();
   const pendingStartedAt = performance.now();
   const sessionIntent = addLocalIntent(input, key);
@@ -253,7 +273,7 @@ async function handle(input, overrideKey) {
       await refreshDiscoveries();
       const armsNarration = Boolean(result.body?.state?.routerAvailable) && Number.isFinite(result.body?.state?.worldTime);
       composerAfter = composerStateAfterSubmit({ ok: true, armsNarration });
-      scheduleNarrationRefresh(Boolean(result.body?.state?.routerAvailable), result.body?.state?.worldTime, result.body?.conversationTurn?.narrationHandle);
+      scheduleNarrationRefresh(Boolean(result.body?.state?.routerAvailable), result.body?.state?.worldTime, result.body?.conversationTurn?.narrationHandle, { ownsComposer: armsNarration });
     } else if (result.status === 409) {
       // The original request may have committed before its response was lost.
       // Reconcile all authoritative read models before hiding retry.
@@ -284,6 +304,8 @@ async function handle(input, overrideKey) {
   }
 }
 async function connect() {
+  narrationPoll.stop();
+  narrationOwner = null;
   clearLocalIntents();
   latestJournal = null;
   interactionReady = false;

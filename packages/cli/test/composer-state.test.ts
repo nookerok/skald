@@ -1,6 +1,6 @@
 // @ts-nocheck
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { COMPOSER, composerStateAfterSubmit, composerStatusText, setComposerState } from "../public/composer-state.js";
+import { COMPOSER, composerNarrationSettlement, composerStateAfterSubmit, composerStatusText, setComposerState } from "../public/composer-state.js";
 
 function createDocument() {
   const elements = new Map();
@@ -99,5 +99,19 @@ describe("composer state machine (plan_9 §8)", () => {
     expect(composerStateAfterSubmit({ ok: false })).toBe(COMPOSER.IDLE);
     expect(composerStateAfterSubmit({ transportFailed: true })).toBe(COMPOSER.RETRYABLE_FAILURE);
     expect(composerStateAfterSubmit(null)).toBe(COMPOSER.IDLE);
+  });
+
+  it("settles every terminal narration poll back to an unlocked idle composer", () => {
+    expect(composerNarrationSettlement("ready")).toEqual({ state: COMPOSER.IDLE, statusText: "Запись дополнена" });
+    expect(composerNarrationSettlement("unavailable")).toEqual({ state: COMPOSER.IDLE, statusText: "Готов" });
+    expect(composerNarrationSettlement("not_requested")).toEqual({ state: COMPOSER.IDLE, statusText: "Готов" });
+
+    setComposerState(COMPOSER.WAITING_FOR_NARRATION);
+    expect(doc.elements.get("status-text").textContent).toBe("МАСТЕР дополняет эту запись…");
+    const settlement = composerNarrationSettlement("ready");
+    setComposerState(settlement.state);
+    doc.elements.get("status-text").textContent = settlement.statusText;
+    expect(unlocked()).toBe(true);
+    expect(doc.elements.get("status-text").textContent).not.toContain("дополняет");
   });
 });

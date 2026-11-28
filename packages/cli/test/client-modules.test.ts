@@ -254,6 +254,11 @@ describe("Browser ES modules — import link integrity", () => {
     // turn, so the poll must scan both collections.
     expect(app).toContain("data.conversationTurns");
     expect(app).toContain("watchdogMs: 150000");
+    // Settlement is the poll's responsibility: a terminal status must release
+    // the waiting composer, otherwise «МАСТЕР дополняет эту запись…» sticks.
+    expect(app).toContain("onStopped: ({ sessionId, status })");
+    expect(app).toContain("composerNarrationSettlement(status)");
+    expect(app).toContain("narrationOwner");
     // The poll module owns stale-tick/generation semantics so a rearm can
     // never leave two timers running.
     expect(poll).toContain("export function createNarrationPoll");

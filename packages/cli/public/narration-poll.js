@@ -20,9 +20,21 @@
 /** Exact lifecycle lookup; legacy time-only lookup is safe only if unique. */
 export function resolveNarrationPollState(turns, { targetNarrationHandle = null, targetWorldTime = null } = {}) {
   const candidates = Array.isArray(turns) ? turns : [];
-  const matches = targetNarrationHandle
-    ? candidates.filter((turn) => turn.narrationHandle === targetNarrationHandle)
-    : candidates.filter((turn) => turn.worldTime === targetWorldTime);
+  if (targetNarrationHandle) {
+    const matches = candidates.filter((turn) => turn.narrationHandle === targetNarrationHandle);
+    if (matches.length === 0) return "not_requested";
+    // A command's narration is projected onto BOTH its event turn and its
+    // paired conversation turn. They share one handle and therefore describe
+    // one lifecycle row, not an ambiguous legacy lookup. Keep polling while
+    // any projection still says pending; a persisted ready row wins over a
+    // stale in-memory pending/unavailable status.
+    const states = matches.map((turn) => turn.narrationState ?? "not_requested");
+    if (states.includes("ready")) return "ready";
+    if (states.includes("pending")) return "pending";
+    if (states.includes("unavailable")) return "unavailable";
+    return "not_requested";
+  }
+  const matches = candidates.filter((turn) => turn.worldTime === targetWorldTime);
   return matches.length === 1 ? matches[0].narrationState ?? "not_requested" : "not_requested";
 }
 

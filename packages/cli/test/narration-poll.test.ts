@@ -13,6 +13,29 @@ describe("createNarrationPoll", () => {
     expect(resolveNarrationPollState(turns.slice(0, 1), { targetWorldTime: 7 })).toBe("ready");
   });
 
+  it("keeps polling when one narration handle is projected onto both the event and conversation turn", async () => {
+    const { resolveNarrationPollState } = await import("../public/narration-poll.js");
+    // Production action_outcome: the journal event turn and its paired
+    // conversation turn share one narration handle. The conversation DTO has
+    // no narrationState, so the old uniqueness rule stopped the poll on its
+    // first tick and left the feed stuck on «МАСТЕР дополняет эту запись…».
+    const paired = [
+      { worldTime: 1, narrationHandle: "shared", narrationState: "pending" },
+      { worldTimeAfter: 1, narrationHandle: "shared" },
+    ];
+    expect(resolveNarrationPollState(paired, { targetNarrationHandle: "shared" })).toBe("pending");
+    const ready = [
+      { worldTime: 1, narrationHandle: "shared", narrationState: "ready" },
+      { worldTimeAfter: 1, narrationHandle: "shared" },
+    ];
+    expect(resolveNarrationPollState(ready, { targetNarrationHandle: "shared" })).toBe("ready");
+    // A persisted ready row wins over a stale in-memory pending projection.
+    expect(resolveNarrationPollState([
+      { narrationHandle: "shared", narrationState: "ready" },
+      { narrationHandle: "shared", narrationState: "pending" },
+    ], { targetNarrationHandle: "shared" })).toBe("ready");
+  });
+
   it("a stopped in-flight request cannot settle a new session with a reused generation", async () => {
     vi.useFakeTimers();
     try {
