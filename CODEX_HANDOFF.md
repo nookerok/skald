@@ -1,3 +1,37 @@
+# Narration settlement fix (2026-11-28, deployed)
+
+- Live report: after the journal turn was already `ready`, the UI still showed
+  «МАСТЕР дополняет эту запись…». Two client defects combined:
+  1. An action narration is projected onto both the journal event turn and its
+     paired conversation turn under the same `narrationHandle`. The poll treated
+     two matching projections as ambiguous, returned `not_requested` on its first
+     tick and stopped refreshing, so the feed never observed the later `ready`
+     row.
+  2. `createNarrationPoll` had no `onStopped` callback, so even a terminal poll
+     never released the waiting composer state or its status line.
+- Fix `b5a13ca`: resolve a repeated handle as one lifecycle row (`ready` wins
+  over stale `pending`/`unavailable`), keep polling until the terminal state,
+  and settle the composer through the pure `composerNarrationSettlement` policy.
+  Settlement is generation-guarded, and a new command stops the previous poll so
+  an old settlement cannot overwrite the new status.
+- Validation: `npm run validate` PASS. Deployed to the Orange Pi at `b5a13ca`;
+  repo clean, service and all timers active, health 200, AI
+  `degraded but playable`.
+- Desktop browser evidence (Traycer in-app browser; fixed NTFS Codex runner not
+  addressable): scratch `world-e9de29f8-1572-4da2-bf82-788bcef6881c`,
+  «осмотреться» advanced 0→1. The feed label was present while the journal said
+  `pending`; journal polling repeated every ~4s and cleared the label
+  automatically when the turn became `ready`; composer status settled to
+  «Запись дополнена». Reload preserved the narrated bubble, `Ход 1`, and a
+  usable composer, with no pending label and 0 console errors. Report:
+  `C:\Temp\opencode\skald-qa\narration-settlement-2026-11-28.json`.
+- Scratch world soft-archived. `/api/continue` returned «Пик»;
+  `world-55d8ac90-fca5-4abf-ad64-ea63262f743a` remains at `worldTime 1`,
+  `eventNumber 75`, latest `turnSeq 317` and was not mutated.
+- Still open: mobile 390×844 viewport QA (this browser surface has no device
+  emulation) and human visual judgement. Desktop browser/visual/api/provider
+  verdicts PASS; overall BLOCKED only because those areas are uncovered.
+
 # Compound action clarification fix (2026-11-28, deployed)
 
 - Live failure: the newest player world `world-55d8ac90-fca5-4abf-ad64-ea63262f743a`
