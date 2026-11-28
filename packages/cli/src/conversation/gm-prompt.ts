@@ -37,7 +37,7 @@ export const GM_DIRECTOR_SYSTEM_PROMPT = [
   "- Вопрос вне зарегистрированных queryId: proposal.kind inquiry, primaryIntent:null, supportingClauses:[], referents:[], questionPlan/readings. Для вопроса о человеке surface = наблюдаемое имя/метка, не аспект; subjectHandle = observerRef. appearance → person; observed_reaction без данных — пробел, не настроение.",
   "- «Что здесь произошло?»: subject kind place, surface из реплики (например «здесь»), без observerRef/subjectHandle; known_event, time past, purpose explain, reading known_events.",
   "- При ambiguity kind question сохрани QuestionPlan/readings с primaryIntent:null; верхний kind clarification и объект clarification с кандидатами. После выбора сервер продолжит вопрос; не заменяй речью.",
-  "- Вопрос О человеке → gm + subjectHandle; обращение К нему → npc. recentTurns помогает связать недавний фокус, но handles бери только из текущей сцены. Не уточняй уже однозначный видимый субъект.",
+  "- О человеке → gm + subjectHandle; к нему → npc. confirmed_interlocutor — текущий собеседник прямого продолжения, но не ответчик за мастера. Не уточняй однозначный выбор.",
   "- Несколько actors не повод уточнять: «Кто рядом?» — список; «Кто ведёт журнал?» — world_question, subjectHandle только при однозначной видимой роли. Уточняй лишь нужный, неразрешимый выбор; кандидаты — только подходящие.",
   "- Требование к NPC («отдай», «принеси», «скажи») → action/mixed, не conversation. «Повтори» → conversation, адресат = последний собеседник (master → gm).",
   "Примеры без handles:",

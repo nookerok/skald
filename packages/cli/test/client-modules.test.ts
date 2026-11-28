@@ -127,7 +127,7 @@ describe("Browser ES modules — import link integrity", () => {
     const app = readFileSync(resolve(PUBLIC, "app.js"), "utf-8");
     const client = readFileSync(resolve(PUBLIC, "map-client.js"), "utf-8");
     expect(app).toContain('import { loadObserverMap } from "./map-client.js"');
-    expect(app).toContain("const mapDto = await loadObserverMap(currentWorldId);");
+    expect(app).toContain("const mapDto = await loadObserverMap(worldId);");
     expect(app).toContain("renderLivingWorldMap(mapDto, result.body.snapshot.journey)");
     expect(client).toContain("const dto = body?.ok ? body.map : null");
   });
@@ -247,18 +247,19 @@ describe("Browser ES modules — import link integrity", () => {
     const poll = readFileSync(resolve(PUBLIC, "narration-poll.js"), "utf-8");
     // The client consumes the per-turn lifecycle status instead of guessing
     // by elapsed time; app.js wires a single session per command.
-    expect(app).toContain('import { createNarrationPoll, resolveNarrationPollState } from "./narration-poll.js"');
+    expect(app).toContain('import { createNarrationPoll, resolveNarrationPollState, pendingCommandNarration, pendingJournalNarration } from "./narration-poll.js"');
     expect(app).toContain("narrationPoll.start(narrationPollTick,");
     expect(app).toContain("resolveNarrationPollState(");
     // Read-side answers (inquiry/meta) carry narration on the conversation
     // turn, so the poll must scan both collections.
     expect(app).toContain("data.conversationTurns");
     expect(app).toContain("watchdogMs: 150000");
-    // Settlement is the poll's responsibility: a terminal status must release
-    // the waiting composer, otherwise «МАСТЕР дополняет эту запись…» sticks.
+    // Settlement must release the held reply and the waiting composer.
     expect(app).toContain("onStopped: ({ sessionId, status })");
     expect(app).toContain("composerNarrationSettlement(status)");
+    expect(app).toContain("settleMasterReply(owner.targetNarrationHandle)");
     expect(app).toContain("narrationOwner");
+    expect(app).toMatch(/async function connect\(\)[\s\S]*?await refreshJournal\(\);[\s\S]*?resumeNarration\(\)/u);
     // The poll module owns stale-tick/generation semantics so a rearm can
     // never leave two timers running.
     expect(poll).toContain("export function createNarrationPoll");

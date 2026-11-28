@@ -64,6 +64,8 @@ async function fresh(
   store.createWorld({
     worldId: WORLD, idempotencyKey: "create", requestHash: "create", saveLabel: "Director live",
     characterName: "Tester", characterPresetId: "wanderer", worldTemplateId: "living_region",
+    ...(entrypointId ? { entrypointId } : {}),
+    ...(backgroundId ? { backgroundId } : {}),
     characterWound: "none", characterPromise: "observe", characterPrinciple: "care", characterProfileVersion: 1,
     bootstrapEvents: worldBootstrapEvents,
   });
@@ -83,6 +85,112 @@ const social = (act = "greeting") => ({
 });
 
 describe("P3 Director production path", () => {
+  it("grounds a shared role in the opening contact without claiming a deferred greeting ran", async () => {
+    const question = "К кому именно ты хочешь подойти и поздороваться?";
+    const { router, chat } = routerFor(() => ({
+      schemaVersion: 2, addressee: { kind: "gm" }, kind: "clarification", clarification: { question },
+    }));
+    const { store, runtime } = await fresh(router, "river_waystation_arrival", undefined, [], "echo");
+    try {
+      const people = buildMasterTurnSceneContext(runtime.bus.query(), runtime.projection.getSnapshot()).context.knownPeople;
+      expect(people.filter((person) => person.known && person.portrait?.addressForms.includes("перевозчик"))).toHaveLength(2);
+      const request = { input: "подхожу к перевозчику и здороваюсь с ним", idempotencyKey: "opening-contact" };
+      const reply = parse(await handleWorldCommand(runtime, request));
+      expect(reply.status, JSON.stringify(reply)).not.toBe("clarification");
+      expect(reply.masterTurn.deterministicText).toContain("Перевозчик у переправы");
+      expect(reply.masterTurn.deterministicText).toMatch(/осталось невыполненным: здороваюсь с ним/iu);
+      expect(runtime.projection.getSnapshot().time).toBe(1);
+      expect(runtime.projection.getSnapshot().sceneEngagement?.targetRef).toBe("contact:waystation-keeper");
+      expect(chat.mock.calls.filter(([category]) => category === "interpret")).toHaveLength(0);
+      expect(parse(await handleWorldCommand(runtime, request))).toMatchObject({ replayed: true });
+      expect(runtime.projection.getSnapshot().time).toBe(1);
+
+      await handleWorldCommand(runtime, { input: "Подойти к Ночному перевозчику", idempotencyKey: "explicit-other-ferryman" });
+      expect(runtime.projection.getSnapshot().sceneEngagement?.targetRef).toBe("contact:night-ferryman");
+      const contextual = parse(await handleWorldCommand(runtime, { input: "Подойти к перевозчику", idempotencyKey: "context-not-opening" }));
+      expect(contextual.status).not.toBe("clarification");
+      expect(runtime.projection.getSnapshot().sceneEngagement?.targetRef).toBe("contact:night-ferryman");
+    } finally { store.close(); }
+  });
+
+  it("does not foreground a different person with the opening contact's public label", async () => {
+    const entrypointId = "river_waystation_arrival";
+    const original = buildBootstrapEvents({ templateId: "living_region", entrypointId, backgroundId: "echo" })
+      .find((event) => event.type === "ObjectPlaced"
+        && (event.payload as { entityId?: string }).entityId === "contact:waystation-keeper")!;
+    const payload = original.payload as {
+      readonly entityId: string;
+      readonly components: { readonly contact: { readonly locationId: string } };
+    };
+    const substitute = "contact:stand-in";
+    const { router, chat } = routerFor(() => ({
+      schemaVersion: 2, addressee: { kind: "gm" }, kind: "clarification",
+      clarification: { question: "К кому именно ты хочешь подойти?" },
+    }));
+    const { store, runtime } = await fresh(router, entrypointId, undefined, [
+      {
+        ...original, eventId: "test-moved-local-contact",
+        payload: { ...payload, components: { ...payload.components, contact: { ...payload.components.contact, locationId: "riverwatch_city" } } },
+      },
+      { ...original, eventId: "test-same-label-contact", payload: { ...payload, entityId: substitute } },
+      {
+        ...original, type: "RelationChanged", eventId: "test-same-label-known",
+        payload: { from: "player", to: substitute, kind: "knows", delta: 1 },
+      },
+    ], "echo");
+    try {
+      const scene = buildMasterTurnSceneContext(runtime.bus.query(), runtime.projection.getSnapshot());
+      expect(scene.context.knownPeople.filter((person) => person.known && person.portrait?.addressForms.includes("перевозчик"))).toHaveLength(2);
+      expect([...scene.references.values()].some((ref) => ref.internalId === payload.entityId)).toBe(false);
+      const before = store.loadEvents(WORLD);
+      const reply = parse(await handleWorldCommand(runtime, {
+        input: "подхожу к перевозчику и здороваюсь с ним", idempotencyKey: "shared-role-no-focus",
+      }));
+      expect(reply.status).toBe("clarification");
+      expect(chat.mock.calls.filter(([category]) => category === "interpret")).toHaveLength(1);
+      expect(store.loadEvents(WORLD)).toEqual(before);
+      expect(runtime.projection.getSnapshot().sceneEngagement).toBeNull();
+    } finally { store.close(); }
+  });
+
+  it("binds a shared vocative to the foregrounded person, never overriding a full name", async () => {
+    let handle = "";
+    const { router, chat } = routerFor(() => ({
+      schemaVersion: 2, addressee: { kind: "npc", handle }, kind: "conversation",
+      response: { segments: [{ kind: "social", act: "no_knowledge" }] },
+    }));
+    const { store, runtime } = await fresh(router, "river_waystation_arrival", undefined, [], "echo");
+    try {
+      const before = store.loadEvents(WORLD);
+      const people = buildMasterTurnSceneContext(runtime.bus.query(), runtime.projection.getSnapshot()).context.knownPeople;
+      const daytime = people.find((person) => person.label === "Перевозчик у переправы")!;
+      const nighttime = people.find((person) => person.label === "Ночной перевозчик")!;
+      const shared = "Перевозчик, что вы ели вчера?";
+      handle = stableActorHandle(daytime.observerRef);
+      const opening = parse(await handleWorldCommand(runtime, { input: shared, idempotencyKey: "vocative-opening" }));
+      expect(opening).toMatchObject({ status: "conversation", masterTurn: { deterministicText: expect.stringMatching(/^Перевозчик у переправы:/u) } });
+
+      // A complete name overrides the opening/recent addressee, and the
+      // following implicit distinction uses the newly confirmed person.
+      handle = stableActorHandle(nighttime.observerRef);
+      const named = parse(await handleWorldCommand(runtime, {
+        input: "Ночной перевозчик, что вы ели вчера?", idempotencyKey: "vocative-explicit",
+      }));
+      expect(named).toMatchObject({ status: "conversation", masterTurn: { deterministicText: expect.stringMatching(/^Ночной перевозчик:/u) } });
+      const continued = parse(await handleWorldCommand(runtime, { input: shared, idempotencyKey: "vocative-followup" }));
+      expect(continued).toMatchObject({ status: "conversation", masterTurn: { deterministicText: expect.stringMatching(/^Ночной перевозчик:/u) } });
+
+      // Director cannot choose the other member of the shared-role pair.
+      handle = stableActorHandle(daytime.observerRef);
+      const wrong = parse(await handleWorldCommand(runtime, { input: shared, idempotencyKey: "vocative-wrong-speaker" }));
+      expect(wrong.status).toBe("clarification");
+      expect(wrong.masterTurn.deterministicText).not.toMatch(/^Перевозчик у переправы:/u);
+      expect(chat.mock.calls.filter(([category]) => category === "interpret")).toHaveLength(4);
+      expect(runtime.projection.getSnapshot().time).toBe(0);
+      expect(store.loadEvents(WORLD)).toEqual(before);
+    } finally { store.close(); }
+  });
+
   it("keeps an unsupported action's validated question instead of dropping it into generic fallback", async () => {
     const question = "Такое действие здесь недоступно. Что ты хочешь попробовать вместо него?";
     const { router, chat } = routerFor(() => ({
@@ -431,7 +539,10 @@ describe("P3 Director production path", () => {
     } finally { store.close(); }
   });
 
-  it("continues the confirmed Archivist with two pronoun questions after SQLite restart", async () => {
+  it.each([
+    { input: "Спрашиваю, как у него дела и что он ел сегодня?", subject: "он", first: "как у него дела", second: "что он ел сегодня" },
+    { input: "Как у вас дела и что вы ели сегодня?", subject: "вы", first: "Как у вас дела", second: "что вы ели сегодня" },
+  ])("continues the confirmed Archivist after SQLite restart: $input", async ({ input, subject, first, second }) => {
     let decision: unknown;
     const { router, chat } = routerFor(() => decision);
     const { path, runtime, store: initialStore } = await fresh(router, "riverwatch_city_arrival", undefined, [], "keeper");
@@ -474,14 +585,14 @@ describe("P3 Director production path", () => {
         return {
           schemaVersion: 2, addressee: { kind: "npc", handle }, kind: "conversation",
           questionPlan: {
-            subjects: [{ id: "s", surface: "он", kind: "entity", observerRef: handle }],
+            subjects: [{ id: "s", surface: subject, kind: "entity", observerRef: handle }],
             parts: [
               { id: "p1", subjectRefs: ["s"], aspect: "observed_reaction", time: "current", purpose: "describe" },
               { id: "p2", subjectRefs: ["s"], aspect: "known_event", time: "past", purpose: "recall" },
             ],
             fragments: [
-              { partId: "p1", text: "как у него дела" },
-              { partId: "p2", text: "что он ел сегодня" },
+              { partId: "p1", text: first },
+              { partId: "p2", text: second },
             ],
           },
           response: { segments: [
@@ -490,7 +601,7 @@ describe("P3 Director production path", () => {
           ] },
         };
       };
-      const request = { input: "Спрашиваю, как у него дела и что он ел сегодня?", idempotencyKey: "archivist-two-questions" };
+      const request = { input, idempotencyKey: "archivist-two-questions" };
       decision = replyFor(currentArchivist!);
       const reply = parse(await handleWorldCommand(restarted, request));
       expect(reply.status, JSON.stringify(reply)).toBe("conversation");
@@ -515,6 +626,29 @@ describe("P3 Director production path", () => {
       expect(restarted.projection.getSnapshot().time).toBe(beforeTime);
       expect(reopened.loadEvents(WORLD)).toEqual(beforeEvents);
       expect(JSON.stringify(reply)).not.toMatch(/person_|contact:|targetRef|internalId|locationId|observerRef/iu);
+      const bundle = buildGmContext({
+        scene: initialScene.context, sceneReferences: initialScene.references,
+        conversation: {
+          ...EMPTY_MASTER_CONVERSATION,
+          recentFocus: [{
+            kind: "addressee", surface: archivist!.label, turnSeq: 1,
+            identity: { kind: "person", internalId: initialScene.references.get(archivist!.observerRef)!.internalId },
+          }],
+        },
+      });
+      expect(bundle.context.actors.filter((actor) => actor.conversationalState === "confirmed_interlocutor")
+        .map((actor) => actor.handle)).toEqual([stableActorHandle(archivist!.observerRef)]);
+
+      // Even if the model selects the last speaker, a registered question
+      // about the visible scene remains a question for the master.
+      decision = {
+        schemaVersion: 2, addressee: { kind: "npc", handle: stableActorHandle(archivist!.observerRef) },
+        kind: "conversation", response: { segments: [{ kind: "social", act: "no_knowledge" }] },
+      };
+      const look = parse(await handleWorldCommand(restarted, { input: "Что я вижу?", idempotencyKey: "master-look-after-dialogue" }));
+      expect(look).toMatchObject({ status: "inquiry", conversationTurn: { responseKind: "inquiry_answer" } });
+      expect(look.masterTurn.deterministicText).not.toMatch(/^Архивист Речного Стража:/u);
+      expect(reopened.loadEvents(WORLD)).toEqual(beforeEvents);
     } finally { store?.close(); }
   });
 

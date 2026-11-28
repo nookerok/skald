@@ -65,6 +65,13 @@ The interface may help the player understand the world, the limits of a parsed
 request or a clarification question. It must not silently rewrite the player's
 meaning or select an action on their behalf.
 
+One submitted turn has one master card. An accepted turn awaiting its server
+narration keeps the player input and the composer's pending status visible,
+but publishes no provisional answer. When settled, the card shows the final
+reply or the durable deterministic fallback in the same typography. A
+read-only reply with no narration is displayed immediately. Journey/status
+readouts and connection messages are not part of the master's speech.
+
 In a critical moment the system may display:
 
 - the action and target inferred from the submitted text;

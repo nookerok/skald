@@ -91,7 +91,7 @@ describe("journal-view", () => {
 
       await journalViewMod.loadJournal();
 
-      expect(fetchMock).toHaveBeenCalledWith("/api/journal?limit=50");
+      expect(fetchMock).toHaveBeenCalledWith("/api/journal?limit=50", { signal: expect.any(AbortSignal) });
       // Should have rendered something (thread bar + turns list)
       expect(container._children.length).toBeGreaterThanOrEqual(2);
     });

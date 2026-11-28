@@ -1,5 +1,5 @@
 import { renderLivingWorld } from "./living-world-shell.js";
-import { renderChatFeed as renderChatFeedModel, getLocalIntents, addLocalIntent as addLocalIntentModel, addLocalInquiry as addLocalInquiryModel, removeLocalIntent as removeLocalIntentModel, bindIntentWorldTime as bindIntentWorldTimeModel, setIntentStatus as setIntentStatusModel, addClarification as addClarificationModel, clearLocalIntents as clearLocalIntentsModel, upsertConfirmedPair as upsertConfirmedPairModel } from "./chat-feed-view.js";
+import { renderChatFeed as renderChatFeedModel, getLocalIntents, addLocalIntent as addLocalIntentModel, addLocalInquiry as addLocalInquiryModel, removeLocalIntent as removeLocalIntentModel, bindIntentWorldTime as bindIntentWorldTimeModel, setIntentStatus as setIntentStatusModel, addClarification as addClarificationModel, clearLocalIntents as clearLocalIntentsModel, upsertConfirmedPair as upsertConfirmedPairModel, settleMasterReply as settleMasterReplyModel } from "./chat-feed-view.js";
 import { initActivityView } from "./activity-view.js";
 const overlayOpeners = new Map();
 let currentSnapshot = null;
@@ -19,6 +19,7 @@ export function bindIntentWorldTime(...args) { return bindIntentWorldTimeModel(.
 export function setIntentStatus(...args) { return setIntentStatusModel(...args); }
 export function addClarification(...args) { return addClarificationModel(...args); }
 export function upsertConfirmedPair(...args) { return upsertConfirmedPairModel(...args); }
+export function settleMasterReply(narrationHandle) { return settleMasterReplyModel(narrationHandle); }
 export function clearLocalIntents(...args) { currentJournal = null; return clearLocalIntentsModel(...args); }
 function setText(id, value) { const element = document.getElementById(id); if (element) element.textContent = value == null ? "" : String(value); }
 export function renderShellConnection(mode, message) { const dot = document.getElementById("connection-dot"); if (dot) dot.dataset.mode = mode || "ready"; if (message !== null && message !== undefined) setText("status-text", message || "Готов"); }

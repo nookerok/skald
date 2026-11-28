@@ -49,10 +49,10 @@ describe("composer state machine (plan_9 §8)", () => {
     expect(doc.elements.get("retry-btn").hidden).toBe(true);
   });
 
-  it("keeps the composer usable while narration enriches", () => {
+  it("keeps the composer locked until one complete reply can be published", () => {
     expect(setComposerState(COMPOSER.WAITING_FOR_NARRATION)).toBe(COMPOSER.WAITING_FOR_NARRATION);
-    expect(unlocked()).toBe(true);
-    expect(doc.elements.get("command-form").attributes["aria-busy"]).toBe("false");
+    expect(locked()).toBe(true);
+    expect(doc.elements.get("command-form").attributes["aria-busy"]).toBe("true");
     expect(doc.elements.get("retry-btn").hidden).toBe(true);
   });
 
@@ -78,7 +78,7 @@ describe("composer state machine (plan_9 §8)", () => {
 
   it("owns the composer status text while non-idle (plan_9 §8)", () => {
     setComposerState(COMPOSER.SUBMITTING);
-    expect(doc.elements.get("status-text").textContent).toBe("МАСТЕР отвечает…");
+    expect(doc.elements.get("status-text").textContent).toBe("Мастер отвечает…");
     expect(doc.elements.get("status-text").attributes["aria-live"]).toBe("assertive");
 
     // Idle never overwrites an outcome message written by the reducer/shell.
@@ -102,16 +102,16 @@ describe("composer state machine (plan_9 §8)", () => {
   });
 
   it("settles every terminal narration poll back to an unlocked idle composer", () => {
-    expect(composerNarrationSettlement("ready")).toEqual({ state: COMPOSER.IDLE, statusText: "Запись дополнена" });
+    expect(composerNarrationSettlement("ready")).toEqual({ state: COMPOSER.IDLE, statusText: "Готов" });
     expect(composerNarrationSettlement("unavailable")).toEqual({ state: COMPOSER.IDLE, statusText: "Готов" });
     expect(composerNarrationSettlement("not_requested")).toEqual({ state: COMPOSER.IDLE, statusText: "Готов" });
 
     setComposerState(COMPOSER.WAITING_FOR_NARRATION);
-    expect(doc.elements.get("status-text").textContent).toBe("МАСТЕР дополняет эту запись…");
+    expect(doc.elements.get("status-text").textContent).toBe("Мастер отвечает…");
     const settlement = composerNarrationSettlement("ready");
     setComposerState(settlement.state);
     doc.elements.get("status-text").textContent = settlement.statusText;
     expect(unlocked()).toBe(true);
-    expect(doc.elements.get("status-text").textContent).not.toContain("дополняет");
+    expect(doc.elements.get("status-text").textContent).toBe("Готов");
   });
 });

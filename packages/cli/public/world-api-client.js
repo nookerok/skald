@@ -1,4 +1,7 @@
 let currentWorldId = null;
+// Director's accepted server budget reaches 30s, before commit and HTTP
+// serialization. A shorter transport timeout cancels valid slow replies.
+const COMMAND_TIMEOUT_MS = 45000;
 
 export async function fetchWorlds() {
   try {
@@ -80,7 +83,7 @@ export async function sendCommand(input, overrideKey) {
     retryInput = input;
   }
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 15000);
+  const timeout = setTimeout(() => controller.abort(), COMMAND_TIMEOUT_MS);
   try {
     const res = await fetch(`${apiBase()}/command`, {
       method: "POST",
@@ -88,7 +91,10 @@ export async function sendCommand(input, overrideKey) {
       body: JSON.stringify({ input, idempotencyKey: key }),
       signal: controller.signal,
     });
-    const body = await res.json().catch(() => null);
+    const body = await res.json().catch((error) => {
+      if (controller.signal.aborted) throw controller.signal.reason || error;
+      return null;
+    });
     return { status: res.status, body };
   } finally {
     clearTimeout(timeout);

@@ -22,20 +22,48 @@ export function resolveNarrationPollState(turns, { targetNarrationHandle = null,
   const candidates = Array.isArray(turns) ? turns : [];
   if (targetNarrationHandle) {
     const matches = candidates.filter((turn) => turn.narrationHandle === targetNarrationHandle);
-    if (matches.length === 0) return "not_requested";
+    // An exact target is armed only after a positive pending receipt. A
+    // page without that row does not repeal the receipt.
+    if (matches.length === 0) return "pending";
     // A command's narration is projected onto BOTH its event turn and its
     // paired conversation turn. They share one handle and therefore describe
     // one lifecycle row, not an ambiguous legacy lookup. Keep polling while
     // any projection still says pending; a persisted ready row wins over a
     // stale in-memory pending/unavailable status.
-    const states = matches.map((turn) => turn.narrationState ?? "not_requested");
+    const states = matches.map((turn) => turn.narrationState);
     if (states.includes("ready")) return "ready";
     if (states.includes("pending")) return "pending";
     if (states.includes("unavailable")) return "unavailable";
-    return "not_requested";
+    return states.includes("not_requested") ? "not_requested" : "pending";
   }
   const matches = candidates.filter((turn) => turn.worldTime === targetWorldTime);
   return matches.length === 1 ? matches[0].narrationState ?? "not_requested" : "not_requested";
+}
+
+/** Select the exact unsettled reply acknowledged by this command response. */
+export function pendingCommandNarration(body) {
+  const targetNarrationHandle = body?.conversationTurn?.narrationHandle;
+  const targetWorldTime = body?.masterTurn?.worldTimeAfter;
+  return body?.masterTurn?.narration?.status === "pending" &&
+    typeof targetNarrationHandle === "string" && targetNarrationHandle.length > 0 && Number.isFinite(targetWorldTime)
+    ? { targetNarrationHandle, targetWorldTime }
+    : null;
+}
+
+/** Recover the newest unsettled, non-autonomous reply after journal hydration. */
+export function pendingJournalNarration(data, settled = new Set()) {
+  const turns = [...(data?.turns || []), ...(data?.conversationTurns || [])];
+  let newest = null;
+  for (const turn of turns) {
+    const targetNarrationHandle = turn.narrationHandle;
+    const targetWorldTime = turn.worldTimeAfter ?? turn.worldTime;
+    if (turn.autonomous === true || turn.narrationState !== "pending" || !targetNarrationHandle ||
+        !Number.isFinite(targetWorldTime) || settled.has(targetNarrationHandle)) continue;
+    const target = { targetNarrationHandle, targetWorldTime };
+    if (resolveNarrationPollState(turns, target) !== "pending") continue;
+    if (!newest || targetWorldTime >= newest.targetWorldTime) newest = target;
+  }
+  return newest;
 }
 
 export function createNarrationPoll({ intervalMs = 400, watchdogMs = 150000, onStopped = () => {} } = {}) {

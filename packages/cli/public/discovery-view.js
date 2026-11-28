@@ -25,11 +25,12 @@ function persistActiveCard() {
 
 function apiPath(path) { try { const id = sessionStorage.getItem("skald:worldId"); return id ? `/api/worlds/${encodeURIComponent(id)}${path}` : `/api${path}`; } catch { return path; } }
 
-export async function loadDiscoveries() {
+export async function loadDiscoveries({ isCurrent = () => true } = {}) {
   restoreActiveCard();
   try {
-    const res = await fetch(apiPath("/discoveries"));
+    const res = await fetch(apiPath("/discoveries"), { signal: AbortSignal.timeout(5000) });
     const body = await res.json();
+    if (!isCurrent()) return null;
     if (body.ok) {
       discoveryData = body;
       renderDiscoveries();

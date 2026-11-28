@@ -25,7 +25,7 @@ import {
   type VisibleActorKey,
 } from "@skald/intent-parser";
 import { GM_DIRECTOR_SYSTEM_PROMPT, buildGmDecisionPrompt } from "../conversation/gm-prompt.js";
-import type { GmContextBundle } from "../conversation/gm-context.js";
+import { contextualPersonRef, recentNpcAddresseeRef, type GmContextBundle } from "../conversation/gm-context.js";
 import type { MasterTurnGatewayOutcome, MasterTurnSnapshot } from "./master-turn-gateway.js";
 import { bindSceneSurface } from "./master-turn-validator.js";
 
@@ -385,6 +385,7 @@ function normContains(outer: string, inner: string): boolean {
 
 const DIRECT_INTERROGATIVE = /^(?:кто|что|где|куда|откуда|когда|почему|зачем|как|какие|какая|какой|сколько)(?![\p{L}-])/iu;
 const ADDRESSEE_PREDICATE = /(?<![\p{L}-])(?:ты|вы)\s+(?:(?:его|её|их|это)\s+)?([а-яё]+)(?![\p{L}-])/iu;
+const EXPLICIT_MASTER_ADDRESS = /^(?:мастер|ведущий)(?![\p{L}-])\s*[,!?:—–]/iu;
 
 /**
  * A comma is not a general clause delimiter. For an addressed NPC question,
@@ -607,8 +608,11 @@ export function fallbackForUnsupportedAddressedNpcQuestion(
     knownAs: person.knownAs,
     addressForms: person.portrait?.addressForms ?? [],
   })));
-  if (binding.status !== "unique") return null;
-  const handle = [...bundle.handleToObserverRef].find(([, ref]) => ref === binding.entry.observerRef)?.[0];
+  const observerRef = binding.status === "unique" ? binding.entry.observerRef
+    : binding.status === "ambiguous" ? contextualPersonRef(snapshot, binding.entries.map((entry) => entry.observerRef))
+      : null;
+  if (!observerRef) return null;
+  const handle = [...bundle.handleToObserverRef].find(([, ref]) => ref === observerRef)?.[0];
   if (!handle) return null;
   const availableFacts = bundle.context.npcFacts
     .filter((fact) => fact.subjectHandle === handle)
@@ -694,49 +698,52 @@ export function applyGmDirectorDecision(
    */
   const GREETING_PREFIX_RE = /^\s*(?:привет(?:ствую)?|здравствуй(?:те)?|доброе\s+утро|добрый\s+день|добрый\s+вечер|доброй\s+ночи)\s*[,!]+\s*/iu;
 
-  // A targetless question wrapper can continue an actual conversation. The
-  // model does not get to choose an NPC: look up only the latest confirmed
-  // addressee, by server identity, in the CURRENT scene.
-  const contextualQuestionAddress = (text: string) => {
-    const match = /^\s*(?:я\s+)?(?:спрашиваю|спрошу|расспрошу|поинтересуюсь)\s*[,—–:]\s*(\S[\s\S]*)$/iu.exec(text);
-    if (!match) return null;
-    const focus = snapshot.conversation.recentFocus.filter((entry) => entry.kind === "addressee");
-    const latest = focus[0];
-    const candidates = focus.filter((entry) => entry.turnSeq === latest?.turnSeq);
-    const identity = latest?.identity;
-    const person = identity?.kind === "person"
-      && candidates.every((entry) => entry.identity?.kind === "person" && entry.identity.internalId === identity.internalId)
-      ? snapshot.scene.context.knownPeople.find((entry) => {
-        const ref = snapshot.scene.references.get(entry.observerRef);
-        return ref?.kind === "person" && ref.internalId === identity.internalId;
-      })
-      : undefined;
-    const questionText = match[1]!.trimEnd();
-    return { observerRef: person?.observerRef ?? null, questionText, recognized: true, start: match[0].length - match[1]!.length };
-  };
-
-  const explicitQuestionAddress = (text: string) => {
-    const contextual = contextualQuestionAddress(text);
-    if (contextual) return contextual;
+  const explicitQuestionAddress = (text: string, allowImplicit = false) => {
+    const currentAddressee = () => recentNpcAddresseeRef({
+      scene: snapshot.scene.context, sceneReferences: snapshot.scene.references, conversation: snapshot.conversation,
+    });
+    const wrapper = /^\s*(?:я\s+)?(?:спрашиваю|спрошу|расспрошу|поинтересуюсь)\s*[,—–:]\s*(\S[\s\S]*)$/iu.exec(text);
+    if (wrapper) return {
+      observerRef: currentAddressee(), questionText: wrapper[1]!.trimEnd(), recognized: true,
+      start: wrapper[0].length - wrapper[1]!.length,
+    };
     const addressable = text.replace(GREETING_PREFIX_RE, "");
+    if (EXPLICIT_MASTER_ADDRESS.test(addressable.trim())) return null;
     const speechQuestion = /^\s*(?:спросить|спроси|спросите|спрошу|спрашиваю|расспросить|расспрошу|поинтересоваться|поинтересуюсь)\s+(?:у\s+)?([^,!?;—:]{2,100})\s*[,—:]\s*(.+)$/iu.exec(addressable);
     // «!»/«?» separate a vocative address from a following question sentence
     // («Смотритель! Расскажите про журнал…»); binding still has to be unique.
     const match = speechQuestion ?? /^\s*(?:эй\b[\s,]+)?([^,!?;—:]{2,100})\s*[,—:!?]\s*(.+)$/iu.exec(addressable);
-    if (!match) return null;
-    const entries = snapshot.scene.context.knownPeople.map((person) => ({
-      observerRef: person.observerRef,
-      label: person.label,
-      knownAs: person.knownAs,
-      addressForms: person.portrait?.addressForms ?? [],
-    }));
-    const binding = bindSceneSurface(match[1]!.trim(), entries);
-    return {
-      observerRef: binding.status === "unique" ? binding.entry.observerRef : null,
-      questionText: match[2]!.trim(),
-      recognized: speechQuestion !== null || binding.status !== "absent",
-      start: text.length - match[2]!.length,
-    };
+    if (match) {
+      const entries = snapshot.scene.context.knownPeople.map((person) => ({
+        observerRef: person.observerRef,
+        label: person.label,
+        knownAs: person.knownAs,
+        addressForms: person.portrait?.addressForms ?? [],
+      }));
+      const binding = bindSceneSurface(match[1]!.trim(), entries);
+      if (speechQuestion || binding.status !== "absent") return {
+        observerRef: binding.status === "unique" ? binding.entry.observerRef
+          : binding.status === "ambiguous" ? contextualPersonRef(snapshot, binding.entries.map((entry) => entry.observerRef))
+            : null,
+        questionText: match[2]!.trim(),
+        recognized: true,
+        start: text.length - match[2]!.length,
+      };
+      // An apparently named but absent addressee is not permission to reuse
+      // the last speaker. A question/verb phrase before punctuation can
+      // still be part of the same unaddressed question.
+      if (!isQuestionLikeInput(match[1]!.trim()) && !ADDRESSEE_PREDICATE.test(match[1]!)) return null;
+    }
+    // The Director can interpret a free-form follow-up without a spoken
+    // address, but its proposed NPC is checked against the confirmed actor.
+    // A registered world question never changes speaker this way.
+    if (allowImplicit && !singleInquiry && (isQuestionLikeInput(addressable) || /[?？]/u.test(addressable))) {
+      const observerRef = currentAddressee();
+      if (observerRef) return {
+        observerRef, questionText: addressable.trim(), recognized: true, start: text.length - addressable.length,
+      };
+    }
+    return null;
   };
 
   const isSingleUnregisteredQuestion = (text: string): boolean => {
@@ -792,7 +799,7 @@ export function applyGmDirectorDecision(
     // instead of granting that choice. The whole-replica classification
     // gate mirrors that bridge too.
     if (classification.kind !== "inquiry_candidate" && classification.kind !== "speech") return null;
-    const addressInfo = explicitQuestionAddress(input);
+    const addressInfo = explicitQuestionAddress(input, true);
     if (addressInfo?.observerRef !== speaker.observerRef) return null;
     const questionStart = addressInfo.start;
 
@@ -988,7 +995,7 @@ export function applyGmDirectorDecision(
     // surface looks like one familiar question to the deterministic parser.
     if (decision.questionPlan) return multiPartConversationOutcome();
     const explicitAddress = classification.kind === "inquiry_candidate" || classification.kind === "speech"
-      ? explicitQuestionAddress(input)
+      ? explicitQuestionAddress(input, decision.addressee.kind === "npc")
       : null;
     if (explicitAddress?.recognized
       && isSingleUnregisteredQuestion(explicitAddress.questionText)) {

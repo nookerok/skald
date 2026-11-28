@@ -52,7 +52,7 @@ export async function loadJournal() {
   }
   const isCurrent = () => generation === loadGeneration && world === worldScope();
   try {
-    const res = await fetch(apiPath("/journal?limit=50"));
+    const res = await fetch(apiPath("/journal?limit=50"), { signal: AbortSignal.timeout(5000) });
     const body = await res.json();
     if (!isCurrent()) return null;
     if (body.ok) {

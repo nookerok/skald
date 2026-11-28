@@ -43,6 +43,7 @@ import {
   arrivalReasonForProfile,
   getCharacterBackground,
   getRegionEntrypoint,
+  getCompiledRegionEntrypoint,
   locationConnectionDestination,
   resolveInteractionTarget,
   resolveMovementTarget,
@@ -1197,7 +1198,21 @@ async function handleWorldCommandInner(runtime: WorldRuntime, input: string, ide
         });
         conversation = EMPTY_MASTER_CONVERSATION;
       }
-      return { events, world, scene, conversation };
+      // The historical opening foregrounds one local contact. Only carry
+      // that cue throughout the first visit, and only while the exact
+      // observer-visible person is still here. It is not an introduction
+      // event or permission to infer a new identity.
+      const entrypoint = record?.entrypointId ? getCompiledRegionEntrypoint(record.entrypointId) : null;
+      const locations = events.filter((event) => event.type === "PlayerLocationChanged");
+      const openingIdentity = entrypoint && locations.length === 1 && world.currentLocationId === entrypoint.locationId
+        && (locations[0]?.payload as { locationId?: string } | undefined)?.locationId === entrypoint.locationId
+        ? entrypoint.localContactRef
+        : null;
+      const openingContactRef = openingIdentity ? scene.context.knownPeople.find((person) => {
+        const reference = scene.references.get(person.observerRef);
+        return person.known && reference?.kind === "person" && reference.internalId === openingIdentity;
+      })?.observerRef : undefined;
+      return { events, world, scene, conversation, openingContactRef };
     });
 
     // Shadow mode (Conversation Director S0): the director interprets the same

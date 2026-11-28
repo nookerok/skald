@@ -1,7 +1,7 @@
 import { sendCommand, fetchState, fetchGameShell, setCurrentWorld, createRequestKey, submitOfflineEnvelope } from "./world-api-client.js";
 import { readQueue, enqueueOfflineIntent, removeProcessed } from "./offline-queue.js";
-import { renderGameShell, renderChatFeed, renderShellConnection, setShellBusy, setShellLoading, showShellError, clearShellError, initShellView, openShellOverlay, addLocalIntent, removeLocalIntent, bindIntentWorldTime, setIntentStatus, addClarification, clearLocalIntents, upsertConfirmedPair } from "./game-shell-view.js";
-import { createNarrationPoll, resolveNarrationPollState } from "./narration-poll.js";
+import { renderGameShell, renderChatFeed, renderShellConnection, setShellBusy, setShellLoading, showShellError, clearShellError, initShellView, openShellOverlay, addLocalIntent, removeLocalIntent, bindIntentWorldTime, setIntentStatus, addClarification, clearLocalIntents, upsertConfirmedPair, settleMasterReply } from "./game-shell-view.js";
+import { createNarrationPoll, resolveNarrationPollState, pendingCommandNarration, pendingJournalNarration } from "./narration-poll.js";
 import { loadJournal, renderJournal } from "./journal-view.js";
 import { loadDiscoveries, renderDiscoveries } from "./discovery-view.js";
 import { loadMenu } from "./menu-view.js";
@@ -23,7 +23,11 @@ let currentWorldId = null;
 let lastKnownRevision = 0;
 let latestJournal = null;
 let journalRequestGeneration = 0;
+let shellRequestGeneration = 0;
+let discoveryRequestGeneration = 0;
+let commandGeneration = 0;
 let narrationOwner = null;
+const settledNarrationHandles = new Set();
 
 /**
  * Server-driven narration polling (ADR-0024 "МАСТЕР" voice). The journal DTO now
@@ -36,14 +40,20 @@ const narrationPoll = createNarrationPoll({
   intervalMs: 4000,
   watchdogMs: 150000,
   onStopped: ({ sessionId, status }) => {
-    // The poll is the only owner of the settlement edge: without it the
-    // composer kept «МАСТЕР дополняет эту запись…» forever even after the
-    // journal reported the turn as ready. Ignore a settlement from a session
-    // that a newer command already replaced.
     const owner = narrationOwner;
     if (!owner || owner.sessionId !== sessionId) return;
     narrationOwner = null;
-    if (!owner.ownsComposer) return;
+    if (currentWorldId !== owner.worldId || isExitInProgress()) return;
+    if (status !== "ready") {
+      // A terminal failure (including an unreachable journal) still has a
+      // complete authoritative fallback. Release only the exact held reply.
+      settledNarrationHandles.add(owner.targetNarrationHandle);
+      settleMasterReply(owner.targetNarrationHandle);
+      renderChatFeed(latestJournal);
+    }
+    // A reconnect or offline batch can hydrate more than one pending reply.
+    // Reuse the same poller and never rearm the handle that just timed out.
+    if (scheduleNarrationRefresh(pendingJournalNarration(latestJournal, settledNarrationHandles))) return;
     const settlement = composerNarrationSettlement(status);
     setComposerState(settlement.state);
     renderShellConnection("ready", settlement.statusText);
@@ -63,14 +73,31 @@ async function narrationPollTick({ worldId, targetWorldTime, targetNarrationHand
   );
 }
 
-function scheduleNarrationRefresh(routerAvailable, targetWorldTime, targetNarrationHandle, { ownsComposer = false } = {}) {
-  if (!routerAvailable || !Number.isFinite(targetWorldTime)) {
-    narrationPoll.stop();
-    narrationOwner = null;
-    return;
-  }
+function scheduleNarrationRefresh(target) {
+  if (!target || !currentWorldId) return false;
+  const { targetWorldTime, targetNarrationHandle } = target;
   const session = narrationPoll.start(narrationPollTick, { worldId: currentWorldId, targetWorldTime, targetNarrationHandle });
-  narrationOwner = { sessionId: session.generation, ownsComposer };
+  narrationOwner = { sessionId: session.generation, worldId: currentWorldId, targetNarrationHandle };
+  setComposerState(COMPOSER.WAITING_FOR_NARRATION);
+  return true;
+}
+
+function stopNarrationRefresh() {
+  commandGeneration += 1;
+  shellRequestGeneration += 1;
+  discoveryRequestGeneration += 1;
+  narrationPoll.stop();
+  narrationOwner = null;
+  settledNarrationHandles.clear();
+}
+
+function resumeNarration(commandTarget = null) {
+  const journalTurns = [...(latestJournal?.turns || []), ...(latestJournal?.conversationTurns || [])];
+  if (commandTarget && !settledNarrationHandles.has(commandTarget.targetNarrationHandle)
+      && resolveNarrationPollState(journalTurns, commandTarget) === "pending") {
+    return scheduleNarrationRefresh(commandTarget);
+  }
+  return scheduleNarrationRefresh(pendingJournalNarration(latestJournal, settledNarrationHandles));
 }
 
 function renderOfflineBanner(text) {
@@ -117,7 +144,6 @@ async function flushOfflineQueue() {
       await refreshShell();
       await refreshJournal();
       await refreshDiscoveries();
-      scheduleNarrationRefresh(Boolean(result.body.state?.routerAvailable), result.body.state?.worldTime, result.body.conversationTurn?.narrationHandle);
     } else if (resolution === "already_processed") {
       setIntentStatus(sessionIntent, "accepted");
       renderChatFeed(latestJournal);
@@ -139,17 +165,25 @@ async function flushOfflineQueue() {
 
 function dispatch(action, payload) {
   state = transition(state, action, payload);
-  renderStatus(state);
+  // The composer owns the single pending announcement. Journal polling
+  // must not repeatedly replace it with the reducer's prior command state.
+  if (!narrationOwner) renderStatus(state);
   renderJournalStatus(state);
 }
 async function refreshShell() {
+  const request = ++shellRequestGeneration;
+  const worldId = currentWorldId;
+  const isCurrent = () => request === shellRequestGeneration && worldId === currentWorldId && !isExitInProgress();
   const result = await fetchGameShell();
+  if (!isCurrent()) return false;
   if (!result.body?.ok || !result.body.snapshot) { showShellError("Сервер не вернул состояние мира."); return false; }
   renderGameShell(result.body.snapshot);
   try {
-    const mapDto = await loadObserverMap(currentWorldId);
+    const mapDto = await loadObserverMap(worldId);
+    if (!isCurrent()) return false;
     renderLivingWorldMap(mapDto, result.body.snapshot.journey);
   } catch {
+    if (!isCurrent()) return false;
     renderLivingWorldMap(null, result.body.snapshot.journey);
   }
   clearShellError();
@@ -178,12 +212,16 @@ async function refreshJournal() {
   return null;
 }
 async function refreshDiscoveries() {
+  const request = ++discoveryRequestGeneration;
+  const worldId = currentWorldId;
+  const isCurrent = () => request === discoveryRequestGeneration && worldId === currentWorldId && !isExitInProgress();
   dispatch("DISCOVERIES_LOADING");
   try {
-    const data = await loadDiscoveries();
+    const data = await loadDiscoveries({ isCurrent });
+    if (!isCurrent()) return;
     if (data) { renderDiscoveries(data); dispatch("DISCOVERIES_AVAILABLE", { cards: data.cards?.length || 0 }); }
     else dispatch("DISCOVERIES_UNAVAILABLE");
-  } catch { dispatch("DISCOVERIES_UNAVAILABLE"); }
+  } catch { if (isCurrent()) dispatch("DISCOVERIES_UNAVAILABLE"); }
 }
 function renderIntentClarification(intent, body) {
   setIntentStatus(intent, "clarification");
@@ -191,17 +229,18 @@ function renderIntentClarification(intent, body) {
   renderChatFeed(latestJournal);
 }
 async function handle(input, overrideKey) {
-  if (!interactionReady || state.command === CMD.PENDING || isExitInProgress()) return;
-  // A new command supersedes the previous turn's narration poll; leaving it
-  // armed could let its settlement overwrite this command's status line.
-  narrationPoll.stop();
-  narrationOwner = null;
+  if (!interactionReady || state.command === CMD.PENDING || narrationOwner || isExitInProgress()) return;
+  const worldId = currentWorldId;
+  const generation = ++commandGeneration;
+  const isCurrent = () => worldId === currentWorldId && generation === commandGeneration;
   const key = overrideKey || createRequestKey();
   const pendingStartedAt = performance.now();
   const sessionIntent = addLocalIntent(input, key);
   // Single composer owner: the machine locks everything in one cycle and
   // decides the landing state per outcome below (finally applies it).
   let composerAfter = COMPOSER.IDLE;
+  let authoritativeReceipt = false;
+  let commandTarget = null;
   dispatch("COMMAND_START", { input, key });
   setComposerState(COMPOSER.SUBMITTING);
   setShellBusy(true, "Разбираем намерение…");
@@ -210,6 +249,11 @@ async function handle(input, overrideKey) {
   renderShellConnection("pending");
   try {
     const result = await sendCommand(input, key);
+    // The request was addressed to the old save; let its own journal recover
+    // the result instead of inserting it in the newly opened dialogue.
+    if (!isCurrent()) return;
+    authoritativeReceipt = result.body?.ok === true;
+    commandTarget = pendingCommandNarration(result.body);
     if (result.body?.ok && result.body?.status === "inquiry") {
       removeLocalIntent(sessionIntent);
       // The inquiry answer is already durable: render the pair now so a
@@ -220,22 +264,20 @@ async function handle(input, overrideKey) {
       if (inputElement) inputElement.value = "";
       dispatch("COMMAND_SUCCESS");
       await refreshJournal();
-      // The exact answer is shown; a literary rephrase settles into the same
-      // bubble when the server scheduled one.
-      if (result.body.conversationTurn?.narrationState === "pending") {
-        scheduleNarrationRefresh(true, result.body.conversationTurn.worldTimeAfter, result.body.conversationTurn.narrationHandle);
-      }
-      renderShellConnection("ready", "Мастер отвечает");
+      if (!isCurrent()) return;
+      const armsNarration = resumeNarration(commandTarget);
+      renderShellConnection("ready", armsNarration ? null : "Готов");
       return;
     }
     if (result.body?.ok && result.body?.status === "clarification") {
       await keepPendingVisible(pendingStartedAt);
+      if (!isCurrent()) return;
       dispatch("COMMAND_REJECTED");
       removeLocalIntent(sessionIntent);
       upsertConfirmedPair(result.body.conversationTurn, result.body.masterTurn);
       renderChatFeed(latestJournal);
       await refreshJournal();
-      renderShellConnection("ready", "Мастер уточняет действие");
+      if (isCurrent()) renderShellConnection("ready", "Готов");
       return;
     }
     if (result.body?.ok && result.body?.status === "action_rejection") {
@@ -243,16 +285,18 @@ async function handle(input, overrideKey) {
       // is refused without a time cost or a Domain Event, and the player is
       // not asked to rephrase.
       await keepPendingVisible(pendingStartedAt);
+      if (!isCurrent()) return;
       dispatch("COMMAND_REJECTED");
       removeLocalIntent(sessionIntent);
       upsertConfirmedPair(result.body.conversationTurn, result.body.masterTurn);
       renderChatFeed(latestJournal);
       await refreshJournal();
-      renderShellConnection("ready", "Мастер отклонил действие");
+      if (isCurrent()) renderShellConnection("ready", "Готов");
       return;
     }
     if (result.body?.ok) {
       await keepPendingVisible(pendingStartedAt);
+      if (!isCurrent()) return;
       if (result.body.state?.eventNumber) lastKnownRevision = result.body.state.eventNumber;
       setIntentStatus(sessionIntent, "accepted");
       if (sessionIntent && Number.isFinite(result.body.state?.worldTime)) {
@@ -261,19 +305,22 @@ async function handle(input, overrideKey) {
       const inputElement = document.getElementById("command-input");
       if (inputElement) inputElement.value = "";
       dispatch("COMMAND_SUCCESS");
-      renderShellConnection("ready", "Ход записан");
+      renderShellConnection("ready");
       removeLocalIntent(sessionIntent);
-      // Render the accepted ТЫ → МАСТЕР pair from the command response
-      // before hydrating: the deterministic answer stays visible even when
-      // the journal GET below fails.
+      // Retain the durable receipt before hydration. A non-pending reply
+      // is final; otherwise the feed shows only the submitted player text.
       upsertConfirmedPair(result.body.conversationTurn, result.body.masterTurn);
       renderChatFeed(latestJournal);
       await refreshJournal();
+      if (!isCurrent()) return;
+      const armsNarration = resumeNarration(commandTarget);
+      if (!armsNarration) {
+        setComposerState(COMPOSER.IDLE);
+        renderShellConnection("ready", "Готов");
+      }
+      // The optional panels do not delay the reply's own poll or unlock.
       await refreshShell();
-      await refreshDiscoveries();
-      const armsNarration = Boolean(result.body?.state?.routerAvailable) && Number.isFinite(result.body?.state?.worldTime);
-      composerAfter = composerStateAfterSubmit({ ok: true, armsNarration });
-      scheduleNarrationRefresh(Boolean(result.body?.state?.routerAvailable), result.body?.state?.worldTime, result.body?.conversationTurn?.narrationHandle, { ownsComposer: armsNarration });
+      if (isCurrent()) await refreshDiscoveries();
     } else if (result.status === 409) {
       // The original request may have committed before its response was lost.
       // Reconcile all authoritative read models before hiding retry.
@@ -282,6 +329,7 @@ async function handle(input, overrideKey) {
       await refreshShell();
       await refreshJournal();
       await refreshDiscoveries();
+      if (isCurrent()) resumeNarration();
     } else {
       setIntentStatus(sessionIntent, "failed");
       renderChatFeed(latestJournal);
@@ -289,6 +337,14 @@ async function handle(input, overrideKey) {
     }
   } catch (error) {
     await keepPendingVisible(pendingStartedAt);
+    if (!isCurrent()) return;
+    // A disconnected auxiliary read must not mark an acknowledged turn as
+    // unsent or enqueue a second request for it.
+    if (authoritativeReceipt) {
+      if (state.command === CMD.PENDING) dispatch("COMMAND_SUCCESS");
+      if (!narrationOwner) resumeNarration(commandTarget);
+      return;
+    }
     dispatch(error?.name === "AbortError" ? "COMMAND_TIMEOUT" : "COMMAND_TRANSPORT_FAIL");
     composerAfter = composerStateAfterSubmit({ transportFailed: true });
     setIntentStatus(sessionIntent, "offline");
@@ -299,13 +355,17 @@ async function handle(input, overrideKey) {
       renderOfflineBanner(`«${input}» сохранено — отправим, когда связь вернётся.`);
     }
   } finally {
-    setComposerState(composerAfter);
-    setShellBusy(false);
+    if (isCurrent()) {
+      setComposerState(narrationOwner ? COMPOSER.WAITING_FOR_NARRATION : composerAfter);
+      setShellBusy(false);
+    }
   }
 }
 async function connect() {
-  narrationPoll.stop();
-  narrationOwner = null;
+  stopNarrationRefresh();
+  const worldId = currentWorldId;
+  const generation = commandGeneration;
+  const isCurrent = () => worldId === currentWorldId && generation === commandGeneration;
   clearLocalIntents();
   latestJournal = null;
   interactionReady = false;
@@ -319,6 +379,7 @@ async function connect() {
   setShellLoading(true);
   setShellBusy(true, "Читаем летопись…");
   const stateResult = await fetchState();
+  if (!isCurrent()) return;
   const replacementWorldId = stateResult.body?.error?.code === "world_superseded"
     ? stateResult.body.error.replacementWorldId
     : null;
@@ -329,6 +390,7 @@ async function connect() {
     return;
   }
   const shellOk = await refreshShell();
+  if (!isCurrent()) return;
   if (!stateResult.body || !shellOk) {
     setShellLoading(false);
     dispatch("BOOT_FAILURE");
@@ -339,11 +401,15 @@ async function connect() {
   dispatch("BOOT_SUCCESS", { turns: stateResult.body.state?.eventNumber || 0 });
   if (stateResult.body.state?.eventNumber) lastKnownRevision = stateResult.body.state.eventNumber;
   await refreshJournal();
+  if (!isCurrent()) return;
   await refreshDiscoveries();
+  if (!isCurrent()) return;
   interactionReady = true;
   dispatch("RECONNECT_SUCCESS");
   renderShellConnection("ready", "Мир слушает");
   await flushOfflineQueue();
+  if (!isCurrent()) return;
+  resumeNarration();
   setShellLoading(false);
   setShellBusy(false);
 }
@@ -374,6 +440,7 @@ async function route() {
       }
       currentWorldId = worldId;
       setCurrentWorld(worldId);
+      stopNarrationRefresh();
       showPanel("presence");
       await startPresenceEntry(document.getElementById("presence-entry-container"), worldId);
       return;
@@ -388,12 +455,15 @@ async function route() {
     }
   }
   if (hash.startsWith("#/new/")) {
+    currentWorldId = null;
+    stopNarrationRefresh();
     setDocumentTitle("Начало новой истории");
     showPanel("new");
     await initNewGame();
     return;
   }
   currentWorldId = null;
+  stopNarrationRefresh();
   setDocumentTitle("Главное меню");
   showPanel("menu");
   await loadMenu();
@@ -440,7 +510,7 @@ function bindGlobal() {
   window.addEventListener("hashchange", () => route());
   document.addEventListener("skald:context-select", (event) => {
     const label = event.detail?.name || event.detail?.label;
-    if (label) renderShellConnection("ready", "Выбрано: " + label);
+    if (label && !narrationOwner && state.command !== CMD.PENDING) renderShellConnection("ready", "Выбрано: " + label);
   });
 }
 bindGlobal();

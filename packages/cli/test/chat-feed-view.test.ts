@@ -94,7 +94,7 @@ describe("Chronicle Feed (ADR-0024) — chat core", () => {
   it("pairs safe DTO handles at equal time and hides unavailable diagnostics", async () => {
     const { renderChatFeed } = await import("../public/chat-feed-view.js");
     const first = { ...turn(1, "Первый исход."), narrationHandle: "a", narrationState: "unavailable" };
-    const second = { ...turn(1, "Второй исход."), narrationHandle: "b", narrativeLLM: { text: "Второе описание.", usedFallback: false } };
+    const second = { ...turn(1, "Второй исход."), narrationHandle: "b", narrationState: "ready", narrativeLLM: { text: "Второй ответ. Второе описание.", usedFallback: false } };
     const a = { ...conversation("a", "action", "Смотрю", "Первый ответ.", 1, 10), narrationHandle: "a" };
     const b = { ...conversation("b", "action", "Слушаю", "Второй ответ.", 1, 20), narrationHandle: "b" };
     renderChatFeed([second, first], [b, a], [], null);
@@ -129,34 +129,38 @@ describe("Chronicle Feed (ADR-0024) — chat core", () => {
     expect(allText(feed.children[1])).toContain("Ты перемещаешься: Переправа.");
   });
 
-  it("replaces the deterministic answer with ready narration in the same bubble (review P1)", async () => {
+  it("publishes ready narration that retains the outcome in one style", async () => {
     const { renderChatFeed } = await import("../public/chat-feed-view.js");
     const item = turn(5, "Ты осматриваешь двор.");
-    item.narrativeLLM = { text: "Пыльный двор раскрывается в вечернем свете.", usedFallback: false };
+    item.narrationState = "ready";
+    item.narrativeLLM = { text: "Ты осматриваешь двор. Пыль висит в вечернем свете.", usedFallback: false };
     renderChatFeed([item], []);
     const children = doc.feed.children[0].children;
-    expect(children[1].className).toBe("chat-world-narrated");
-    expect(children[1].textContent).toContain("Пыльный двор раскрывается в вечернем свете.");
-    expect(allText(doc.feed)).not.toContain("Ты осматриваешь двор.");
+    expect(children.map((child) => child.className)).toEqual(["chat-turn-header", "chat-world-primary"]);
+    expect(children[1].textContent).toContain("Пыль висит в вечернем свете.");
+    expect(allText(doc.feed).match(/Ты осматриваешь двор/g)).toHaveLength(1);
   });
 
   it("suppresses raw notable/background lines once narration is ready", async () => {
     const { renderChatFeed } = await import("../public/chat-feed-view.js");
     const item = turn(5, "Ты осматриваешь двор.");
-    item.narrativeLLM = { text: "Двор открывается в вечернем свете; у ограды сыро.", usedFallback: false };
+    item.narrationState = "ready";
+    item.narrativeLLM = { text: "Ты осматриваешь двор. Двор открывается в вечернем свете; у ограды сыро.", usedFallback: false };
     item.presentation.notable = [{ text: "Столбы ограды покосились." }];
     item.presentation.background = [{ text: "Следы воды на настиле." }];
     renderChatFeed([item], []);
     const classes = doc.feed.children[0].children.map((child) => child.className);
-    expect(classes).toContain("chat-world-narrated");
+    expect(classes).toContain("chat-world-primary");
     expect(classes).not.toContain("chat-notable");
     expect(classes).not.toContain("chat-background");
 
     const pending = turn(6, "Ты осматриваешь двор.");
     pending.narrationState = "pending";
+    pending.narrationHandle = "pending-6";
     pending.presentation.notable = [{ text: "Столбы ограды покосились." }];
     renderChatFeed([pending], []);
-    expect(doc.feed.children[0].children.map((child) => child.className)).toContain("chat-notable");
+    expect(doc.feed.children).toHaveLength(0);
+    expect(allText(doc.feed)).not.toContain("Столбы ограды покосились.");
   });
 
   it("renders a single bubble when narration duplicates the outcome", async () => {
@@ -168,29 +172,46 @@ describe("Chronicle Feed (ADR-0024) — chat core", () => {
     expect(text.match(/Перед тобой нет свободного прохода/g)).toHaveLength(1);
   });
 
-  it("replaces the deterministic text even when narration expands the outcome (review P1)", async () => {
+  it("cannot replace an authoritative refusal with a different outcome", async () => {
     const { renderChatFeed } = await import("../public/chat-feed-view.js");
-    const item = turn(5, "Небольшой путевой двор у реки и кромки леса.");
-    item.narrativeLLM = { text: "Взору открылся небольшой путевой двор. Двор располагался у реки и кромки леса.", usedFallback: false };
+    const item = turn(5, "Дверь осталась заперта.");
+    item.narrationState = "ready";
+    item.narrativeLLM = { text: "Ты отворяешь дверь и входишь.", usedFallback: false };
     renderChatFeed([item], []);
     const text = allText(doc.feed);
-    expect(text).not.toContain("Небольшой путевой двор у реки и кромки леса.");
-    expect(text).toContain("Взору открылся небольшой путевой двор.");
+    expect(text).toContain("Дверь осталась заперта.");
+    expect(text).not.toContain("Ты отворяешь дверь");
   });
 
-  it("keeps the deterministic answer while narration is pending or unavailable (review P1)", async () => {
+  it("withholds a pending answer, then uses the complete fallback on failure", async () => {
     const { renderChatFeed } = await import("../public/chat-feed-view.js");
     const pending = turn(5, "Ты осматриваешь двор.");
     pending.narrationState = "pending";
+    pending.narrationHandle = "pending-5";
     renderChatFeed([pending], []);
-    expect(allText(doc.feed)).toContain("Ты осматриваешь двор.");
+    expect(allText(doc.feed)).not.toContain("Ты осматриваешь двор.");
+    expect(doc.feed.children).toHaveLength(0);
 
     const failed = turn(6, "Ты слушаешь реку.");
+    failed.narrationState = "unavailable";
     failed.narrativeLLM = { text: "", usedFallback: true };
     renderChatFeed([failed], []);
     const failedBubble = doc.feed.children[0];
     expect(allText(failedBubble)).toContain("Ты слушаешь реку.");
     expect(failedBubble.children.map((child) => child.className)).not.toContain("chat-world-narrated");
+  });
+
+  it("keeps one reply, with no world dashboard or background appended", async () => {
+    const { renderChatFeed } = await import("../public/chat-feed-view.js");
+    const item = turn(5, "Ты подходишь к берегу.");
+    item.presentation.notable = [{ text: "Волна закрыла нижний камень." }];
+    item.presentation.background = [{ text: "Внутренний фон." }];
+    renderChatFeed([item], [], [], { currentSituation: { title: "Системная карточка" } });
+    expect(doc.feed.children).toHaveLength(1);
+    const reply = doc.feed.children[0];
+    expect(reply.children.map((child) => child.className)).toEqual(["chat-turn-header", "chat-world-primary", "chat-world-primary"]);
+    expect(allText(reply)).toContain("Волна закрыла нижний камень.");
+    expect(allText(doc.feed)).not.toMatch(/Внутренний фон|Системная карточка|СЕЙЧАС В МИРЕ/);
   });
 
   it("keeps the newest journal window and renders it chronologically", async () => {
@@ -534,11 +555,12 @@ describe("Chronicle Feed — one command, one MasterTurn (chain grouping)", () =
 
   it("binds late narration to the same chain bubble", async () => {
     const mod = await import("../public/chat-feed-view.js");
-    const first = [chainTurn(1, "Ты отправляешься к «Речной Страж».", "mt-chain"), chainTurn(2, "Этап 2 из 2.", "mt-chain")];
+    const first = [chainTurn(1, "Ты отправляешься к «Речной Страж».", "mt-chain"), { ...chainTurn(2, "Этап 2 из 2.", "mt-chain"), narrationState: "pending" }];
     mod.renderChatFeed(first, [journeyConversation()], [], null);
     expect(allText(doc.feed)).not.toContain("Дорога шепчет.");
+    expect(doc.feed.children).toHaveLength(1);
     const narrated = first.map((turn) => turn.worldTime === 2
-      ? { ...turn, narrativeLLM: { text: "Дорога шепчет.", usedFallback: false } }
+      ? { ...turn, narrationState: "ready", narrativeLLM: { text: "Этап 2 из 2. Дорога шепчет.", usedFallback: false } }
       : turn);
     mod.renderChatFeed(narrated, [journeyConversation()], [], null);
     expect(doc.feed.children).toHaveLength(2);
@@ -631,11 +653,13 @@ describe("Chronicle Feed — confirmed master pairs (one input, one MasterTurn)"
     expect(mod.getConfirmedPairs()).toEqual([]);
   });
 
-  it("renders the accepted pair before the journal GET succeeds", async () => {
+  it("publishes the deterministic reply if the pending journal GET never settles", async () => {
     const mod = await import("../public/chat-feed-view.js");
     mod.upsertConfirmedPair(confirmed(4, "Ты осматриваешь двор."), masterEnvelope(4));
-    // The journal request failed: latestJournal stays null, yet the
-    // deterministic answer from the command response must be visible.
+    mod.renderChatFeed(null);
+    expect(doc.feed.children).toHaveLength(1);
+    expect(allText(doc.feed)).not.toContain("Ты осматриваешь двор.");
+    mod.settleMasterReply("nh-4");
     mod.renderChatFeed(null);
     expect(doc.feed.children).toHaveLength(2);
     expect(allText(doc.feed.children[0])).toContain("реплика 4");
@@ -644,15 +668,33 @@ describe("Chronicle Feed — confirmed master pairs (one input, one MasterTurn)"
     expect(doc.feed.children[1].attributes["data-turn-key"]).toBe("tk-4");
   });
 
+  it("does not rewrite a published fallback when a late poll arrives", async () => {
+    const mod = await import("../public/chat-feed-view.js");
+    const durable = confirmed(4, "Ты осматриваешь двор.");
+    mod.upsertConfirmedPair(durable, masterEnvelope(4));
+    mod.settleMasterReply("nh-4");
+    const turn = {
+      worldTime: 4, narrationHandle: "nh-4", narrationState: "ready",
+      presentation: { primary: { text: durable.responseText } },
+      narrativeLLM: { text: "Ты осматриваешь двор. На дворе листья.", usedFallback: false },
+    };
+    mod.renderChatFeed([turn], [durable], [], null);
+    expect(doc.feed.children).toHaveLength(2);
+    expect(doc.feed.children[1].attributes["data-turn-key"]).toBe("tk-4");
+    expect(allText(doc.feed)).toContain(durable.responseText);
+    expect(allText(doc.feed)).not.toContain("На дворе листья.");
+  });
+
   it("hydration confirms the same pair instead of duplicating it", async () => {
     const mod = await import("../public/chat-feed-view.js");
     mod.upsertConfirmedPair(confirmed(4, "Ты осматриваешь двор."), masterEnvelope(4));
     mod.renderChatFeed(null);
-    expect(doc.feed.children).toHaveLength(2);
+    expect(doc.feed.children).toHaveLength(1);
     const journalTurn = {
       worldTime: 4,
       turnHandle: "jh-4",
       narrationHandle: "nh-4",
+      narrationState: "ready",
       presentation: {
         response: null,
         primary: { text: "Ты осматриваешь двор.", discoveryMark: null, sourceEventIds: ["event-4"] },

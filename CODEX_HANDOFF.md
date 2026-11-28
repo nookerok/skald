@@ -1,3 +1,21 @@
+# Master reply publication and addressee continuity (local candidate)
+
+- Orange Pi was checked read-only at `b5a13ca`: service active and health 200.
+  The recent player transcript confirmed the repeated shared-role clarification.
+  No production worlds, configuration or services were changed in this pass.
+- The dialogue publishes one master card from an exact terminal narration
+  status; it never displays a provisional master response. A failed or stalled
+  narration releases the durable deterministic reply. System readouts stay
+  outside the dialogue; inquiry and clarification answers remain exact.
+- Shared person labels can follow the active conversation or the observer-visible
+  contact foregrounded on the first visit. Explicit names and real ambiguity
+  still take precedence; subject and addressee are not interchangeable.
+- `npm run validate` PASS: 269 files, 3500 passed / 1 skipped. Regressions cover
+  delayed publication, reload, bounded fallback, cross-save isolation, a
+  shared approach/vocative, and explicit alternate addressee.
+- Commit, push, deployment and browser/mobile acceptance of this candidate
+  are separate from its local verification.
+
 # Narration settlement fix (2026-11-28, deployed)
 
 - Live report: after the journal turn was already `ready`, the UI still showed

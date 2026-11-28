@@ -13,6 +13,7 @@ const localIntents = [];
 const localClarifications = [];
 const localInquiries = [];
 const confirmedPairs = [];
+const finalizedFallbacks = new Set();
 const MAX_CONFIRMED_PAIRS = 20;
 
 /** Remember the player's typed intention for this session. Returns the entry. */
@@ -70,6 +71,7 @@ export function clearLocalIntents() {
   localClarifications.length = 0;
   localInquiries.length = 0;
   confirmedPairs.length = 0;
+  finalizedFallbacks.clear();
   // A different save must not inherit the old transcript or its scroll.
   byId("chat-feed")?.replaceChildren();
 }
@@ -78,9 +80,8 @@ export function clearLocalIntents() {
  * Confirmed master pair (one input, one MasterTurn): the command HTTP
  * response already carries the durable ConversationTurn plus its
  * MasterTurn envelope. Store it keyed by the server-issued turnKey so the
- * ТЫ → МАСТЕР pair renders immediately — journal hydration later confirms
- * and enriches the same pair instead of creating it. A narration update
- * then replaces the content of the same logical bubble (same turnKey).
+ * Player input can render immediately. The master reply is published only
+ * after its exact narration lifecycle settles.
  * Returns the stored entry, or null when the pair cannot be keyed to one
  * MasterTurn (turnKey mismatch or missing turn).
  */
@@ -89,7 +90,10 @@ export function upsertConfirmedPair(conversationTurn, masterTurn) {
   const turnKey = masterTurn && typeof masterTurn.turnKey === "string" && masterTurn.turnKey ? masterTurn.turnKey : null;
   if (!turnKey || conversationTurn.turnKey !== turnKey) return null;
   const key = conversationTurn.idempotencyKey || turnKey;
-  const entry = { ...conversationTurn };
+  const entry = {
+    ...conversationTurn,
+    narrationState: masterTurn.narration?.status ?? conversationTurn.narrationState,
+  };
   const existing = confirmedPairs.findIndex((item) => (item.idempotencyKey || turnKeyOf(item)) === key);
   if (existing >= 0) confirmedPairs[existing] = entry;
   else {
@@ -104,8 +108,27 @@ export function getConfirmedPairs() {
   return confirmedPairs.slice();
 }
 
-function markLabel(mark) {
-  return mark === "trace" ? "След" : mark === "omen" ? "Знамение" : mark === "echo" ? "Эхо" : "";
+/** On a failed settlement read, publish this reply's durable text, once. */
+export function settleMasterReply(narrationHandle) {
+  if (typeof narrationHandle !== "string" || !narrationHandle) return;
+  finalizedFallbacks.add(narrationHandle);
+}
+
+function replyPending(turn) {
+  const handle = turn?.narrationHandle;
+  return turn?.narrationState === "pending" && typeof handle === "string" && handle.length > 0 && !finalizedFallbacks.has(handle);
+}
+
+function masterCard(texts, { turn = null, attrs = turnKeyAttrs(turn), variant = "", time = "" } = {}) {
+  const prose = dedupeChainParts(texts);
+  if (!prose.length) return null;
+  const node = makeNode("article", { className: "chat-turn" + (variant ? " chat-turn--" + variant : ""), attrs });
+  const header = makeNode("div", { className: "chat-turn-header" });
+  header.appendChild(makeNode("span", { className: "chat-turn-speaker", text: "МАСТЕР" }));
+  if (time) header.appendChild(makeNode("span", { className: "chat-turn-meta", text: time }));
+  node.appendChild(header);
+  for (const text of prose) node.appendChild(makeNode("p", { className: "chat-world-primary", text }));
+  return node;
 }
 
 /**
@@ -141,48 +164,14 @@ function inquiryNodes(entry) {
     makeNode("p", { className: "chat-intent-text", text: entry.question }),
     makeNode("span", { className: "chat-intent-status", text: "Вопрос мастеру" }),
   );
-  const master = makeNode("article", { className: "chat-turn chat-turn--inquiry" });
-  master.append(
-    makeNode("div", { className: "chat-turn-header", text: "МАСТЕР" }),
-    makeNode("p", { className: "chat-world-primary", text: entry.answer }),
-  );
-  return [player, master];
+  return [player, masterCard([entry.answer], { variant: "inquiry" })].filter(Boolean);
 }
 
 function clarificationNode(entry) {
-  const node = makeNode("article", { className: "chat-turn chat-turn--clarification" });
-  node.append(
-    makeNode("div", { className: "chat-turn-header", text: "МАСТЕР" }),
-    makeNode("p", { className: "chat-world-primary", text: entry.question }),
-  );
-  if (entry.options.length) {
-    node.appendChild(makeNode("p", { className: "chat-clarification-hint", text: "Можно уточнить так: " + entry.options.join(" · ") }));
-  }
-  return node;
-}
-
-function worldStateNode(snapshot) {
-  const journey = snapshot?.journey && snapshot.journey.status !== "idle" ? snapshot.journey : null;
-  const situation = snapshot?.currentSituation || null;
-  const critical = (snapshot?.lastTurn?.causalChain || []).filter((step) => step?.critical || /Критический момент|Бросок:|Итого /.test(step?.text || ""));
-  if (!journey && !situation && !critical.length) return null;
-  const node = makeNode("article", { className: "chat-state" });
-  if (journey) {
-    const stage = journey.status === "traveling" && Number.isFinite(journey.elapsedTicks) && Number.isFinite(journey.totalTicks)
-      ? " · этап " + Math.min(journey.elapsedTicks + 1, Math.max(journey.totalTicks, 1)) + " из " + Math.max(journey.totalTicks, 1)
-      : "";
-    node.append(makeNode("span", { className: "chat-state-label", text: "ПУТЬ" }), makeNode("p", { text: String(journey.text || "Путь продолжается.") + stage }));
-  }
-  if (situation) {
-    node.append(makeNode("span", { className: "chat-state-label", text: "СЕЙЧАС В МИРЕ" }), makeNode("strong", { text: situation.title || "Ситуация" }), makeNode("p", { text: situation.description || "Мир переживает перемену." }));
-    const effects = Array.isArray(situation.effects) ? situation.effects.slice(0, 3).map((effect) => effect?.label).filter(Boolean) : [];
-    if (effects.length) node.appendChild(makeNode("p", { className: "chat-state-signals", text: effects.join(" · ") }));
-  }
-  if (critical.length) {
-    node.append(makeNode("span", { className: "chat-state-label", text: "КРИТИЧЕСКИЙ МОМЕНТ" }));
-    for (const step of critical.slice(0, 3)) node.appendChild(makeNode("p", { text: step.text || "Ставки ещё не определились." }));
-  }
-  return node;
+  return masterCard([
+    entry.question,
+    entry.options.length ? "Можно уточнить так: " + entry.options.join(" · ") : "",
+  ], { variant: "clarification" });
 }
 
 function conversationPlayerNode(turn) {
@@ -200,74 +189,36 @@ function normalizeBubbleText(value) {
 }
 
 /**
- * Narration replacement (review P1): a ready narration IS the master
- * replica in the same bubble — it replaces the deterministic outcome
- * text instead of doubling it. Pending or unavailable narration keeps the
- * deterministic text (callers pass "" for those states).
+ * Choose one complete reply per journal member, never a draft. A literary
+ * version may replace the exact outcome only when it retains the whole
+ * canonical reply; otherwise the server's durable answer stays authoritative.
  */
-function replaceWithNarration(responseText, narrativeText) {
-  const response = String(responseText || "");
-  const narrated = String(narrativeText || "");
-  if (!normalizeBubbleText(narrated)) return { primary: response, narrated: "" };
-  return { primary: "", narrated };
+function finalMemberProse(turn, conversationTurn = null) {
+  const presentation = turn.presentation ?? {};
+  const response = conversationTurn?.responseText || presentation.response?.text || presentation.primary?.text || "";
+  const narrative = turn.narrativeLLM;
+  const handle = turn.narrationHandle ?? conversationTurn?.narrationHandle;
+  const narrated = !finalizedFallbacks.has(handle) && turn.narrationState !== "unavailable" && !narrative?.usedFallback
+    ? narrative?.text ?? "" : "";
+  const required = normalizeBubbleText(response);
+  const prose = normalizeBubbleText(narrated);
+  if (prose && (!required || (" " + prose + " ").includes(" " + required + " "))) return { text: narrated, notable: [] };
+  return { text: response, notable: (presentation.notable || []).map((entry) => entry.text) };
 }
 
 function turnNode(turn, conversationTurn = null) {
-  const presentation = turn.presentation || {};
-  const node = makeNode("article", { className: "chat-turn", attrs: turnKeyAttrs(conversationTurn || turn) });
-  const header = makeNode("div", { className: "chat-turn-header" });
-  header.append(
-    makeNode("span", { className: "chat-turn-speaker", text: "МАСТЕР" }),
-    makeNode("span", { className: "chat-turn-meta", text: "Ход " + turn.worldTime }),
-  );
-  node.appendChild(header);
-  const narrative = turn.narrativeLLM;
-  const response = conversationTurn ? { text: conversationTurn.responseText, kind: conversationTurn.responseKind } : presentation.response || null;
-  const primary = presentation.primary || null;
-  const merged = replaceWithNarration(response?.text || primary?.text || "", narrative && !narrative.usedFallback ? narrative.text || "" : "");
-  // Suppressed primary stays suppressed: fall back to the presentation
-  // primary only when narration added nothing either.
-  const responseText = merged.primary || (merged.narrated ? "" : primary?.text || "");
-  if (responseText) {
-    const primaryRow = makeNode("p", { className: "chat-world-primary", text: responseText });
-    const label = markLabel(primary?.discoveryMark);
-    if (label) primaryRow.appendChild(makeNode("span", { className: "chat-mark", text: label }));
-    node.appendChild(primaryRow);
-  }
-  if (merged.narrated) {
-    const narratedRow = makeNode("p", { className: "chat-world-narrated", text: merged.narrated });
-    if (!responseText) {
-      const label = markLabel(primary?.discoveryMark);
-      if (label) narratedRow.appendChild(makeNode("span", { className: "chat-mark", text: label }));
-    }
-    node.appendChild(narratedRow);
-  }
-  const narrationState = turn.narrationState;
-  if (narrationState === "pending") {
-    node.appendChild(makeNode("p", { className: "chat-narration-status", text: "МАСТЕР дополняет эту запись…", attrs: { role: "status", "aria-live": "polite" } }));
-  }
-  // When a ready narration is the master replica, the raw deterministic
-  // notable/background lines would repeat the same facts in a second voice;
-  // they stay only while narration is pending/unavailable.
-  if (!merged.narrated) {
-    for (const entry of (presentation.notable || []).slice(0, 2)) {
-      node.appendChild(makeNode("p", { className: "chat-notable", text: entry.text }));
-    }
-    const background = (presentation.background || []).slice(0, 3).map((entry) => entry.text).filter(Boolean);
-    if (background.length) {
-      node.appendChild(makeNode("p", { className: "chat-background", text: background.join(" · ") }));
-    }
-  }
-  return node;
+  if (replyPending(turn) || (turn.narrationState == null && replyPending(conversationTurn))) return null;
+  const part = finalMemberProse(turn, conversationTurn);
+  return masterCard([part.text, ...part.notable.slice(0, 2)], {
+    turn: conversationTurn || turn,
+    time: "Ход " + turn.worldTime,
+  });
 }
 
 function conversationOnlyMasterNode(turn) {
-  const node = makeNode("article", { className: "chat-turn chat-turn--" + turn.inputClass, attrs: turnKeyAttrs(turn) });
-  node.appendChild(makeNode("div", { className: "chat-turn-header", text: "МАСТЕР" }));
-  // Question answers remain exact: free narration may not introduce facts
-  // unrelated to the player's question.
-  if (turn.responseText) node.appendChild(makeNode("p", { className: "chat-world-primary", text: turn.responseText }));
-  return node;
+  // Read-side answers remain exact, with no journal prose replacing them.
+  const exact = turn.inputClass === "inquiry" || turn.inputClass === "meta" || turn.inputClass === "clarification";
+  return !exact && replyPending(turn) ? null : masterCard([turn.responseText], { turn, variant: turn.inputClass });
 }
 
 /**
@@ -280,10 +231,7 @@ function openingNode(opening) {
   const attrs = typeof opening.openingKey === "string" && opening.openingKey
     ? { "data-turn-key": opening.openingKey }
     : {};
-  const node = makeNode("article", { className: "chat-turn chat-turn--opening", attrs });
-  node.appendChild(makeNode("div", { className: "chat-turn-header", text: "МАСТЕР" }));
-  node.appendChild(makeNode("p", { className: "chat-world-primary", text: String(opening.text || "") }));
-  return node;
+  return masterCard([opening.text], { attrs, variant: "opening" });
 }
 
 /**
@@ -305,77 +253,18 @@ function dedupeChainParts(texts) {
   return unique;
 }
 
-/**
- * One master bubble for a whole command chain: member primaries read in
- * time order as one answer, narration binds to the paired slice (or the
- * newest narrated slice when unpaired), notable/background merge under
- * the usual caps. The bubble key is the paired conversation turnKey when
- * present, else the shared masterTurnKey — so narration refresh replaces
- * this same logical bubble instead of adding another.
- */
+/** The whole chain publishes together, in event order, under one heading. */
 function chainTurnNode(unit) {
   const turns = unit.turns;
   const paired = unit.kind === "chainPair" ? unit.member : null;
-  const key = unit.kind === "chainPair" && unit.conversation ? turnKeyOf(unit.conversation) : null;
-  const node = makeNode("article", {
-    className: "chat-turn",
-    attrs: key ? { "data-turn-key": key } : turnKeyAttrs({ turnKey: unit.key }),
-  });
+  if (turns.some(replyPending) || (paired?.narrationState == null && replyPending(unit.conversation))) return null;
   const times = turns.map((turn) => turn.worldTime).filter((time) => Number.isFinite(time));
-  const span = times.length > 1 && Math.min(...times) !== Math.max(...times)
+  const time = times.length > 1 && Math.min(...times) !== Math.max(...times)
     ? `Ход ${Math.min(...times)}–${Math.max(...times)}` : `Ход ${times[0] ?? "—"}`;
-  const header = makeNode("div", { className: "chat-turn-header" });
-  header.append(
-    makeNode("span", { className: "chat-turn-speaker", text: "МАСТЕР" }),
-    makeNode("span", { className: "chat-turn-meta", text: span }),
-  );
-  node.appendChild(header);
-  const parts = turns.map((turn) => {
-    const presentation = turn.presentation || {};
-    const narrative = turn.narrativeLLM;
-    const response = paired === turn && unit.conversation
-      ? { text: unit.conversation.responseText, kind: unit.conversation.responseKind }
-      : presentation.response || null;
-    const primary = presentation.primary || null;
-    return replaceWithNarration(response?.text || primary?.text || "", narrative && !narrative.usedFallback ? narrative.text || "" : "");
+  const parts = turns.map((turn) => finalMemberProse(turn, paired === turn ? unit.conversation : null));
+  return masterCard([...parts.map((part) => part.text), ...parts.flatMap((part) => part.notable).slice(0, 2)], {
+    turn: unit.conversation || { turnKey: unit.key }, time,
   });
-  const primaryText = dedupeChainParts(parts.map((part) => part.primary)).join(" ");
-  // Suppressed primary stays suppressed: fall back to member primaries
-  // only when narration added nothing either.
-  const fallbackText = parts.map((part) => part.narrated).filter(Boolean).length === 0
-    ? dedupeChainParts(turns.map((turn) => turn.presentation?.primary?.text).filter(Boolean)).join(" ") : "";
-  const responseText = primaryText || fallbackText;
-  let mark = "";
-  for (const turn of turns) {
-    const label = markLabel(turn.presentation?.primary?.discoveryMark);
-    if (label) { mark = label; break; }
-  }
-  if (responseText) {
-    const primaryRow = makeNode("p", { className: "chat-world-primary", text: responseText });
-    if (mark) primaryRow.appendChild(makeNode("span", { className: "chat-mark", text: mark }));
-    node.appendChild(primaryRow);
-  }
-  const narratedText = dedupeChainParts(parts.map((part) => part.narrated).filter(Boolean)).join(" ");
-  if (narratedText) {
-    const narratedRow = makeNode("p", { className: "chat-world-narrated", text: narratedText });
-    if (!responseText && mark) narratedRow.appendChild(makeNode("span", { className: "chat-mark", text: mark }));
-    node.appendChild(narratedRow);
-  }
-  if (turns.some((turn) => turn.narrationState === "pending")) {
-    node.appendChild(makeNode("p", { className: "chat-narration-status", text: "МАСТЕР дополняет эту запись…", attrs: { role: "status", "aria-live": "polite" } }));
-  }
-  // A ready narration replaces the deterministic notable/background lines too.
-  if (!narratedText) {
-    const notable = turns.flatMap((turn) => (turn.presentation && turn.presentation.notable) || []).slice(0, 2);
-    for (const entry of notable) {
-      node.appendChild(makeNode("p", { className: "chat-notable", text: entry.text }));
-    }
-    const background = turns.flatMap((turn) => (turn.presentation && turn.presentation.background) || []).slice(0, 3).map((entry) => entry.text).filter(Boolean);
-    if (background.length) {
-      node.appendChild(makeNode("p", { className: "chat-background", text: background.join(" · ") }));
-    }
-  }
-  return node;
 }
 
 function isConversationTurn(value) {
@@ -464,7 +353,7 @@ function conversationMatchesTurn(candidate, journalTurn, allowTimeFallback) {
   return candidate.inputClass === "action" && allowTimeFallback && candidate.worldTimeAfter === journalTurn.worldTime;
 }
 
-export function renderChatFeed(turns, conversationTurnsOrIntents = [], pendingOrSnapshot = null, snapshotArg = null, openingArg = null) {
+export function renderChatFeed(turns, conversationTurnsOrIntents = [], pendingOrSnapshot = null, _snapshotArg = null, openingArg = null) {
   const feed = byId("chat-feed");
   if (!feed) return;
   const scrollTop = feed.scrollTop;
@@ -477,7 +366,6 @@ export function renderChatFeed(turns, conversationTurnsOrIntents = [], pendingOr
   const newContract = arguments.length >= 4 || (Array.isArray(conversationTurnsOrIntents) && conversationTurnsOrIntents.some(isConversationTurn));
   const conversationTurns = newContract && Array.isArray(conversationTurnsOrIntents) ? conversationTurnsOrIntents.filter(isConversationTurn) : [];
   const intentList = newContract ? (Array.isArray(pendingOrSnapshot) ? pendingOrSnapshot : []) : (Array.isArray(conversationTurnsOrIntents) ? conversationTurnsOrIntents : []);
-  const snapshot = newContract ? snapshotArg : (pendingOrSnapshot && !Array.isArray(pendingOrSnapshot) ? pendingOrSnapshot : null);
   const turnList = Array.isArray(turns) ? turns : [];
   // Confirmed pairs render immediately from the command response; journal
   // hydration confirms them (journal wins on conflict) instead of creating
@@ -493,7 +381,12 @@ export function renderChatFeed(turns, conversationTurnsOrIntents = [], pendingOr
     const turnKey = turnKeyOf(entry);
     return !(key && journalKeys.has(key)) && !(turnKey && journalKeys.has("t:" + turnKey));
   });
-  const mergedConversationTurns = [...conversationTurns, ...pendingConfirmed];
+  const mergedConversationTurns = [...conversationTurns.map((entry) => {
+    if (entry.narrationState != null) return entry;
+    const key = turnKeyOf(entry);
+    const local = key && confirmedPairs.find((pair) => turnKeyOf(pair) === key);
+    return local ? { ...entry, narrationState: local.narrationState } : entry;
+  }), ...pendingConfirmed];
   const seenKeys = new Set();
   const uniqueConversationTurns = mergedConversationTurns.filter((turn) => {
     if (seenKeys.has(turn.idempotencyKey)) return false;
@@ -577,10 +470,11 @@ export function renderChatFeed(turns, conversationTurnsOrIntents = [], pendingOr
       : [timeB, sortKey(b)[1], sortKey(b)[2]];
     return keyA[0] - keyB[0] || keyA[1] - keyB[1] || keyA[2] - keyB[2];
   });
-  const visibleItems = foldAutonomousRuns(items).slice(-MAX_TURNS);
+  const timeline = foldAutonomousRuns(items);
+  const visibleItems = timeline.slice(-MAX_TURNS);
   const children = [];
   const opening = openingArg && typeof openingArg.text === "string" && openingArg.text.trim() ? openingArg : null;
-  if (opening) children.push(openingNode(opening));
+  if (opening && visibleItems.length === timeline.length) children.push(openingNode(opening));
   for (const item of visibleItems) {
     if (item.kind === "autonomous") {
       children.push(autonomousSeparatorNode(item.turns));
@@ -599,8 +493,6 @@ export function renderChatFeed(turns, conversationTurnsOrIntents = [], pendingOr
     else children.push(turnNode(item.turn));
   }
   for (const inquiry of localInquiries) children.push(...inquiryNodes(inquiry));
-  const stateNode = worldStateNode(snapshot);
-  if (stateNode) children.push(stateNode);
   // Intents without a journal turn yet (pending answer, rejected command or a
   // turn outside the visible window) stay visible at the end of the feed.
   for (const intent of intentList.filter((item) => {
@@ -611,10 +503,11 @@ export function renderChatFeed(turns, conversationTurnsOrIntents = [], pendingOr
     const clarification = localClarifications.find((entry) => entry.intent === intent);
     if (clarification) children.push(clarificationNode(clarification));
   }
-  if (!children.length) {
+  const published = children.filter(Boolean);
+  if (!published.length && visibleItems.length === 0) {
     feed.appendChild(makeNode("p", { className: "chat-empty", text: "МАСТЕР ждёт твоего решения." }));
     return;
   }
-  feed.append(...children);
+  feed.append(...published);
   feed.scrollTop = readingHistory ? scrollTop : feed.scrollHeight;
 }

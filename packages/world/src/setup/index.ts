@@ -3,7 +3,7 @@ export { CHARACTER_BACKGROUNDS, CHARACTER_PRESETS, getCharacterBackground, getCh
 export { WORLD_TEMPLATES, getWorldTemplate, listWorldTemplates, listPlayerWorldTemplates } from "./world-templates.js";
 export { buildBootstrapEvents } from "./bootstrap-builder.js";
 export type { BootstrapSelection } from "./bootstrap-builder.js";
-export { listRegionEntrypoints, getRegionEntrypoint, getDefaultRegionEntrypoint } from "./entrypoints.js";
+export { listRegionEntrypoints, getRegionEntrypoint, getCompiledRegionEntrypoint, getDefaultRegionEntrypoint } from "./entrypoints.js";
 export { buildAuthoredFirstEntry, buildPrologue, buildPrologueFromFirstEntry } from "./prologue.js";
 export type { AuthoredFirstEntryInput } from "./prologue.js";
 

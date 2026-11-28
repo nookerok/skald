@@ -12,9 +12,8 @@ import { setComposerBusy } from "./ui-state.js";
  * States:
  * - idle: composer usable, retry hidden.
  * - submitting: HTTP request in flight, everything locked, retry hidden.
- * - waiting_for_narration: HTTP answered, narration still enriching. The
- *   composer stays usable by design (narration is detached and can take tens
- *   of seconds); only the retry stays hidden.
+ * - waiting_for_narration: the server accepted the move and is still forming
+ *   the reply. Keep the composer locked until that reply is published.
  * - retryable_failure: transport failed or timed out. Composer usable, retry
  *   shown so the same intent can be re-sent with its idempotency key.
  */
@@ -32,11 +31,11 @@ const KNOWN = new Set([COMPOSER.IDLE, COMPOSER.SUBMITTING, COMPOSER.WAITING_FOR_
  * the composer machine never overwrites a reducer/shell message that already
  * explains the last outcome ("Ход записан", a rejection reason, a connection
  * error). Non-idle states own their text; this is the single writer for
- * «МАСТЕР отвечает…».
+ * «Мастер отвечает…».
  */
 const COMPOSER_STATUS = {
-  [COMPOSER.SUBMITTING]: "МАСТЕР отвечает…",
-  [COMPOSER.WAITING_FOR_NARRATION]: "МАСТЕР дополняет эту запись…",
+  [COMPOSER.SUBMITTING]: "Мастер отвечает…",
+  [COMPOSER.WAITING_FOR_NARRATION]: "Мастер отвечает…",
   [COMPOSER.RETRYABLE_FAILURE]: "Ответ задерживается — можно повторить.",
 };
 
@@ -58,23 +57,20 @@ export function composerStateAfterSubmit(outcome) {
 }
 
 /**
- * Pure policy for the end of a narration poll. Every terminal narration
- * status releases the waiting composer; only a ready narration reports that
- * the chronicle was supplemented, because unavailable/not_requested have no
- * new prose to show. Returning the status text lets the caller clear the
- * stale «МАСТЕР дополняет эту запись…» line in the same render cycle.
+ * All terminal outcomes publish a complete reply, including deterministic
+ * fallback. The transport and narration lifecycle do not belong to its prose.
  */
-export function composerNarrationSettlement(status) {
+export function composerNarrationSettlement() {
   return {
     state: COMPOSER.IDLE,
-    statusText: status === "ready" ? "Запись дополнена" : "Готов",
+    statusText: "Готов",
   };
 }
 
 /** Applies one composer state atomically. Unknown states fall back to idle. */
 export function setComposerState(state) {
   const normalized = KNOWN.has(state) ? state : COMPOSER.IDLE;
-  setComposerBusy(normalized === COMPOSER.SUBMITTING);
+  setComposerBusy(normalized === COMPOSER.SUBMITTING || normalized === COMPOSER.WAITING_FOR_NARRATION);
   const retry = typeof document !== "undefined" && document.getElementById
     ? document.getElementById("retry-btn")
     : null;
@@ -83,7 +79,7 @@ export function setComposerState(state) {
   const statusEl = status && typeof document !== "undefined" && document.getElementById
     ? document.getElementById("status-text")
     : null;
-  if (statusEl) {
+  if (statusEl && statusEl.textContent !== status) {
     statusEl.textContent = status;
     statusEl.setAttribute("aria-live", "assertive");
   }

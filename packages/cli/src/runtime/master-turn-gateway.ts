@@ -56,7 +56,7 @@ import { MASTER_TURN_SYSTEM_PROMPT, buildMasterTurnPrompt } from "./master-turn-
 import { bindSceneSurface, resolveAmbiguityAgainstScene, validateMasterTurnPlan, type ValidatedMasterTurnPlan } from "./master-turn-validator.js";
 import { resolveQuestionPlanBindings } from "./question-plan-resolver.js";
 import { emitMasterTurnDiagnostic, type MasterTurnDiagnosticDimensions } from "./master-turn-diagnostics.js";
-import { buildGmContext, type GmContextBundle } from "../conversation/gm-context.js";
+import { buildGmContext, contextualPersonRef, type GmContextBundle } from "../conversation/gm-context.js";
 import { applyGmDirectorDecision, fallbackForUnsupportedAddressedNpcQuestion, gmDirectorLiveEnabled, gmDirectorLiveTimeoutMs, interpretGmDecision, type GmDirectorFlight } from "./conversation-director.js";
 import {
   clarificationFromDeterministic,
@@ -82,6 +82,8 @@ export interface MasterTurnSnapshot {
   readonly world: ReadonlyWorld;
   readonly scene: MasterTurnSceneSnapshot;
   readonly conversation: MasterConversationContext;
+  /** Observer-safe foreground contact from the opening, on the first visit only. */
+  readonly openingContactRef?: string | undefined;
 }
 
 export interface MasterTurnGatewayOptions {
@@ -1326,7 +1328,9 @@ async function interpretFramedInput(
   const framed = tryResolveFramed(pending, chosen.label, refs[0]!, snapshot, options);
   if (framed) return framed;
   const forced = restrictSceneToRefs(snapshot, new Set(refs));
-  const inner = await interpretMasterTurn(pending.originalInput, forced, router, { ...options, suppressFrame: true });
+  const inner = await interpretMasterTurn(pending.originalInput, forced, router, {
+    ...options, gmContextBundle: undefined, suppressFrame: true,
+  });
   if (inner.status === "unsupported" || inner.status === "unavailable") return inner;
   // When the original input was a compound that now split into action options
   // («подхожу к архивисту» / «приветствую его») and the player's current reply
@@ -1338,7 +1342,9 @@ async function interpretFramedInput(
     if (innerSelectable.length > 0) {
       const subMatch = matchFrameOption(input, innerSelectable);
       if (subMatch.status === "matched" && subMatch.option.intentPatch?.actionText) {
-        const subInner = await interpretMasterTurn(subMatch.option.intentPatch.actionText, forced, router, { ...options, suppressFrame: true });
+        const subInner = await interpretMasterTurn(subMatch.option.intentPatch.actionText, forced, router, {
+          ...options, gmContextBundle: undefined, suppressFrame: true,
+        });
         if (subInner.status === "deterministic" || subInner.status === "inquiry" || subInner.status === "plan") {
           emitMasterTurnDiagnostic(options?.diagnostics, {
             category: "clarification_resolved",
@@ -2220,6 +2226,8 @@ export async function interpretMasterTurn(
   }
   const multiPersonApproach = resolveMultiPersonApproach(input, snapshot);
   if (multiPersonApproach) return multiPersonApproach;
+  const contextualApproach = resolveContextualPersonApproach(input, snapshot, options);
+  if (contextualApproach) return contextualApproach;
   const topicAnswer = resolveConversationTopicAnswer(input, snapshot);
   if (topicAnswer) return topicAnswer;
   const meta = resolveDeterministicMeta(input, snapshot, options);
@@ -3062,6 +3070,49 @@ function observerSafeTargetSurfaceForRef(scene: MasterTurnSceneSnapshot, observe
     if (resolved.status === "unique" && resolved.entry.observerRef === observerRef) return form;
   }
   return null;
+}
+
+/**
+ * Binds a closed, person-targeted approach (optionally followed by speech).
+ * The existing proposal validator and rule engine still own the action; the
+ * supported single primary may execute, and the speech must remain deferred.
+ */
+function resolveContextualPersonApproach(
+  input: string,
+  snapshot: MasterTurnSnapshot,
+  options?: MasterTurnGatewayOptions,
+): MasterTurnGatewayOutcome | null {
+  const clauses = classifyReplicaClauses(input, parseIntent);
+  const [first, ...deferred] = clauses.actions;
+  const intent = first?.intent;
+  if (!first || !intent || intent.type !== "ActionIntentCommand" || intent.operation !== "approach"
+    || !intent.target || clauses.inquiries.length > 0 || clauses.unknown.length > 0
+    || deferred.some(({ intent: action }) => action.type !== "ActionIntentCommand" || action.operation !== "speak")) return null;
+  const people = snapshot.scene.context.knownPeople.map((person) => ({
+    observerRef: person.observerRef, label: person.label, knownAs: person.knownAs,
+    addressForms: person.portrait?.addressForms ?? [],
+  }));
+  const binding = bindSceneSurface(intent.target.raw, people);
+  if (binding.status !== "ambiguous") return null;
+  const selected = contextualPersonRef(snapshot, binding.entries.map((entry) => entry.observerRef));
+  if (!selected) return null;
+  const surface = observerSafeTargetSurfaceForRef(snapshot.scene, selected);
+  if (!surface) return null;
+  // Require the same exact person from the authoritative approach resolver;
+  // the transient binding must not turn into an ambiguous action later.
+  const approach = resolveApproachTarget(snapshot.world, surface);
+  if (approach.kind !== "contact" || approach.ref !== snapshot.scene.references.get(selected)?.internalId) return null;
+  const target = { role: "target" as const, observerRef: selected, surface };
+  const proposal: TurnProposalV2 = {
+    schemaVersion: 2,
+    kind: deferred.length > 0 ? "mixed" : "action",
+    primaryIntent: { kind: "legacy", operation: "approach", sourceText: first.text },
+    target,
+    referents: [target],
+    supportingClauses: deferred.map(({ text }) => ({ kind: "deferred_action", summary: text })),
+  };
+  const outcome = resolveProposedMasterTurn(proposal, input, snapshot, options, parseIntent(input));
+  return outcome.status === "plan" && outcome.plan.execution ? outcome : null;
 }
 
 function contentStems(text: string): ReadonlySet<string> {

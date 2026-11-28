@@ -92,7 +92,7 @@ export type {
   MasterTurnSceneContext,
   MasterTurnSceneSnapshot,
 } from "./master-turn/observer-context.js";
-export { CHARACTER_BACKGROUNDS, CHARACTER_PRESETS, WORLD_TEMPLATES, getCharacterBackground, getCharacterPreset, getWorldTemplate, listCharacterBackgrounds, listCharacterPresets, listWorldTemplates, listPlayerWorldTemplates, buildBootstrapEvents, listRegionEntrypoints, getRegionEntrypoint, getDefaultRegionEntrypoint, buildAuthoredFirstEntry, buildPrologue, buildPrologueFromFirstEntry } from "./setup/index.js";
+export { CHARACTER_BACKGROUNDS, CHARACTER_PRESETS, WORLD_TEMPLATES, getCharacterBackground, getCharacterPreset, getWorldTemplate, listCharacterBackgrounds, listCharacterPresets, listWorldTemplates, listPlayerWorldTemplates, buildBootstrapEvents, listRegionEntrypoints, getRegionEntrypoint, getCompiledRegionEntrypoint, getDefaultRegionEntrypoint, buildAuthoredFirstEntry, buildPrologue, buildPrologueFromFirstEntry } from "./setup/index.js";
 export type { CharacterBackground, CharacterPreset, WorldTemplate, WorldTemplateAudience, RegionEntrypoint, PrologueDTO } from "./setup/types.js";
 export type { BootstrapSelection } from "./setup/bootstrap-builder.js";
 export { buildGameShellSnapshot, buildShellDelta } from "./game-shell/index.js";

@@ -10,6 +10,7 @@
 
 import { eligibleNpcDossierFacts, type MasterSceneReference, type MasterTurnSceneContext, type NpcDossier, type SceneEngagementView } from "@skald/world";
 import type { MasterConversationContext } from "./context-builder.js";
+import type { MasterTurnSnapshot } from "../runtime/master-turn-gateway.js";
 import { createHash } from "node:crypto";
 import { GM_CONTEXT_VERSION, supportedOperations, type GmContext, type GmNpcFact, type VisibleActorKey } from "@skald/intent-parser";
 
@@ -59,9 +60,52 @@ function isSafeDossierText(text: string): boolean {
     && !/(?:person|object|route|location)_[a-z0-9_-]+|contact:[a-z0-9:_-]+|\b(?:targetRef|internalId|locationId|observerRef)\b|\be[a-f0-9]{12}\b/iu.test(text);
 }
 
+/** Latest confirmed NPC addressee, rebound to their current observer-safe ref. */
+export function recentNpcAddresseeRef(inputs: Pick<GmContextInputs, "scene" | "conversation" | "sceneReferences">): string | null {
+  const focus = inputs.conversation.recentFocus.filter((entry) => entry.kind === "addressee");
+  const latest = focus[0];
+  const identity = latest?.identity;
+  if (!identity || identity.kind !== "person"
+    || !focus.filter((entry) => entry.turnSeq === latest.turnSeq)
+      .every((entry) => entry.identity?.kind === "person" && entry.identity.internalId === identity.internalId)) return null;
+  return inputs.scene.knownPeople.find((person) => {
+    const current = inputs.sceneReferences?.get(person.observerRef);
+    return current?.kind === "person" && current.internalId === identity.internalId;
+  })?.observerRef ?? null;
+}
+
+/**
+ * Breaks a shared role/address tie with confirmed scene focus. The caller's
+ * lexical candidates remain the allowlist; a different active actor cannot
+ * override the player. An opening cue is only a fallback, never an identity
+ * lookup from a label.
+ */
+export function contextualPersonRef(
+  snapshot: Pick<MasterTurnSnapshot, "scene" | "world" | "conversation" | "openingContactRef">,
+  candidateRefs: readonly string[],
+): string | null {
+  const engagement = snapshot.world.sceneEngagement;
+  if (engagement?.locationId === snapshot.world.currentLocationId) {
+    const current = snapshot.scene.context.knownPeople.find((person) => {
+      const ref = snapshot.scene.references.get(person.observerRef);
+      return ref?.kind === "person" && ref.internalId === engagement.targetRef;
+    })?.observerRef;
+    if (current) return candidateRefs.includes(current) ? current : null;
+  }
+  if (snapshot.conversation.recentFocus.some((entry) => entry.kind === "addressee")) {
+    const current = recentNpcAddresseeRef({
+      scene: snapshot.scene.context, sceneReferences: snapshot.scene.references, conversation: snapshot.conversation,
+    });
+    return current && candidateRefs.includes(current) ? current : null;
+  }
+  return snapshot.openingContactRef && candidateRefs.includes(snapshot.openingContactRef)
+    ? snapshot.openingContactRef : null;
+}
+
 /** Build the observer-safe `GmContext` and the server-side handle map. */
 export function buildGmContext(inputs: GmContextInputs): GmContextBundle {
   const handleToObserverRef = new Map<VisibleActorKey, string>();
+  const recentAddressee = recentNpcAddresseeRef(inputs);
   // Handles are derived from a STABLE opaque hash of the observerRef, so
   // reordering AND adding/removing another actor never renames a person the
   // model is talking to.
@@ -86,6 +130,7 @@ export function buildGmContext(inputs: GmContextInputs): GmContextBundle {
           : undefined,
       ].filter((part): part is string => typeof part === "string" && part.trim().length > 0).join(". "),
       familiarityTier: familiarityOf(person.known),
+      ...(person.observerRef === recentAddressee ? { conversationalState: "confirmed_interlocutor" } : {}),
     } as const;
   });
 

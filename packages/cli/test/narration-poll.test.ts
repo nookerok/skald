@@ -2,6 +2,44 @@
 import { describe, it, expect, vi } from "vitest";
 
 describe("createNarrationPoll", () => {
+  it("arms from the command receipt, not merely from router availability", async () => {
+    const { pendingCommandNarration } = await import("../public/narration-poll.js");
+    const body = {
+      state: { routerAvailable: true },
+      masterTurn: { worldTimeAfter: 8, narration: { status: "pending" } },
+      conversationTurn: { narrationHandle: "exact" },
+    };
+    expect(pendingCommandNarration(body)).toEqual({ targetWorldTime: 8, targetNarrationHandle: "exact" });
+    expect(pendingCommandNarration({ ...body, masterTurn: { ...body.masterTurn, narration: { status: "not_requested" } } })).toBeNull();
+    expect(pendingCommandNarration({ ...body, conversationTurn: {} })).toBeNull();
+  });
+
+  it("recovers only unsettled reply handles from the loaded journal", async () => {
+    const { pendingJournalNarration } = await import("../public/narration-poll.js");
+    const data = {
+      turns: [
+        { worldTime: 8, narrationHandle: "ready", narrationState: "ready" },
+        { worldTime: 7, narrationHandle: "automatic", narrationState: "pending", autonomous: true },
+        { worldTime: 6, narrationHandle: "reply1", narrationState: "pending" },
+      ],
+      conversationTurns: [
+        { worldTimeAfter: 6, narrationHandle: "reply2", narrationState: "pending" },
+        { worldTimeAfter: 8, narrationHandle: "ready", narrationState: "pending" },
+      ],
+    };
+    expect(pendingJournalNarration(data)).toEqual({ targetWorldTime: 6, targetNarrationHandle: "reply2" });
+    expect(pendingJournalNarration(data, new Set(["reply2"]))).toEqual({ targetWorldTime: 6, targetNarrationHandle: "reply1" });
+    expect(pendingJournalNarration(data, new Set(["reply1", "reply2"]))).toBeNull();
+  });
+
+  it("does not publish a pending receipt merely because its journal slice is missing", async () => {
+    const { resolveNarrationPollState } = await import("../public/narration-poll.js");
+    const target = { targetWorldTime: 8, targetNarrationHandle: "reply" };
+    expect(resolveNarrationPollState([{ worldTime: 8, narrationHandle: "another", narrationState: "ready" }], target)).toBe("pending");
+    expect(resolveNarrationPollState([{ worldTimeAfter: 8, narrationHandle: "reply" }], target)).toBe("pending");
+    expect(resolveNarrationPollState([{ worldTime: 8, narrationHandle: "reply", narrationState: "not_requested" }], target)).toBe("not_requested");
+  });
+
   it("selects the exact equal-time handle and refuses ambiguous legacy time", async () => {
     const { resolveNarrationPollState } = await import("../public/narration-poll.js");
     const turns = [
