@@ -1,19 +1,54 @@
-# Pending receipt recovery and mobile dialogue evidence (local candidate)
+# Pending receipt recovery and mobile dialogue evidence (2026-11-29, deployed)
 
-- Show the submitted player replica before POST; store the short-lived
-  in-flight identity on this tab and save. After reload only read the journal
-  for that exact receipt; never auto-POST. Refresh the world snapshot before
-  releasing the composer. On uncertain outcome, Retry uses the original key.
-- Keep a long answer readable from its beginning, with «К ответу» for
-  navigation and a smaller mobile composer. No new Domain Events.
-- The browser QA collector separates player and master replicas and measures
-  visible overlap within the clip box. A long answer must prove both its start
-  and end at measured scroll offsets. Validate QA semantics before publishing
-  and verify receipt hashes separately. The old receipt is immutable.
-- Repository gate: `npm run validate` PASS on Node v22.23.1. The historical
-  `66c69ac7` JSON was separately rejected by the project's semantic report
-  validator; its verified file delivery is not a visual/behavioral PASS.
-- No new deployment or external browser acceptance is claimed by this block.
+- Candidate `a2a15f6` adds tab/save-scoped recovery of an already submitted turn:
+  show the player replica before POST, never auto-resubmit after reload, poll
+  the journal for the exact idempotency key, refresh the save before releasing
+  the composer, and use the original key only for an explicit Retry. It also
+  adds «К ответу», first-line alignment for long answers, and a compact mobile
+  composer. No new Domain Events.
+- Repository gate: `npm run validate` PASS on Node v22.23.1, 270 files,
+  3510 passed / 1 skipped. `git diff --check` PASS.
+- Published fast-forward `88fcc9e..a2a15f6`; deployed with the installed
+  `/usr/local/bin/update-orange-pi.sh` as `nooker`. Previous commit
+  `4ec47af16e50b8574d1368f84d8c587bbc712e67`; backup
+  `/home/nooker/skald-data/backups/backup-4ec47af16e50b8574d1368f84d8c587bbc712e67-pre-update-20261129-131216.sqlite`
+  (verified, `PRAGMA integrity_check = ok`, SHA-256
+  `73290c1d90e82c9ad1656c7c397afa4dcf6ef1a4745ad71129d06042dea77329`).
+  Remote checkout is clean at `a2a15f6`, Node is `v22.23.1`, `skald.service`
+  and all three timers are active, health is 200, and the live intent/narration
+  contract passed (`AI readiness: degraded but playable`). Deploy receipt:
+  `/tmp/skald-release.UHl1BQty/deploy-receipt-a2a15f6.json`,
+  SHA-256 `743afba0976704ef04116f40c0f0dcca59c4bace34d1d6be69a598221d58b060`.
+- Scoped deploy smoke on scratch
+  `world-f8a42300-4b15-48ed-aa75-d55363781878`: first command advanced exactly
+  one tick; same body + same key returned HTTP 200 with `replayed: true`;
+  different body + same key returned HTTP 409 `idempotency_conflict`; no events
+  were added by replay/conflict. The canonical world
+  `world-55d8ac90-fca5-4abf-ad64-ea63262f743a` was never mutated.
+- Fixed-runner post-deploy job `postdeploy-a2a15f6-ebfc1e04` completed with a
+  verified **BLOCKED** receipt and zero mutations: the Codex CUA browser could
+  not be recreated after the local app-server/browser restart. Report JSON
+  SHA-256 `a2dc1de1a2fce254192da899fbe91babf6a06088fd64ad2b9208bdf8f9047c1b`;
+  Markdown `f583a907b728c17d1bca53d51f21b59924292ccbec698987e6c11fe0c874d15b`.
+- Fallback real-browser acceptance used Windows Playwright Chromium on the same
+  scratch world (fixed runner not usable):
+  - pending: player replica and «Мастер отвечает…» visible together, composer
+    locked, zero new master cards;
+  - reload while the POST response was delayed: player/wait resumed, one command
+    POST total, then the exact journal receipt recovered the turn;
+  - after recovery: `worldTime 3`, `eventNumber 137`, one new master card,
+    status «Готов», composer unlocked; completed reload added no card and no
+    command POST; «К ответу» added no command POST;
+  - mobile 390×844: no horizontal overflow, `composerInViewport`,
+    `noUnintendedOverlap`, `finalReplyReachable` all true; screenshots captured.
+  - console: one non-critical `/favicon.ico` 404, no page errors.
+  Evidence: `C:\Temp\opencode\skald-qa\postdeploy-fallback-evidence.json` and
+  `postdeploy-desktop-pending.png`, `postdeploy-desktop-recovered.png`,
+  `postdeploy-mobile-top.png`, `postdeploy-mobile-tail.png`.
+- Scratch `world-f8a42300-4b15-48ed-aa75-d55363781878` was soft-archived after
+  the run. Remaining gap: the fixed NTFS runner needs its in-app browser
+  reconnected before it can provide a PASS receipt for this release; the
+  fallback Chromium evidence is separate from that receipt.
 
 # Master reply publication and addressee continuity (2026-11-29, deployed)
 
