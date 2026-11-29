@@ -72,6 +72,12 @@ reply or the durable deterministic fallback in the same typography. A
 read-only reply with no narration is displayed immediately. Journey/status
 readouts and connection messages are not part of the master's speech.
 
+An in-flight command survives reload in the same tab and save until a matching
+journal receipt is known. Reload only reads; it never resubmits the command.
+After the bounded wait the player sees the unknown outcome and can explicitly
+retry with the original key. A long answer opens at its beginning in the
+transcript; the player can scroll to its end or use «К ответу» to return to it.
+
 In a critical moment the system may display:
 
 - the action and target inferred from the submitted text;

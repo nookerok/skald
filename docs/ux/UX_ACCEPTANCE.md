@@ -74,3 +74,36 @@ layout, not touch input or an on-screen keyboard on a mobile device.
 Verify the delivery receipt and separately check the evidence against
 `validateBrowserQaReport`. A receipt binds the report files to the job; it
 does not establish that the required measurements were collected.
+
+### Fixed runner: dialogue publication and mobile scroll
+
+For a repeat use a new job ID/token; never change an old report or receipt.
+For release acceptance the target is the device LAN URL and the verified
+release SHA, not a local fixture. Keep a fixture's evidence separate.
+
+- Use the read-only page function `captureDialogueQa` from
+  `scripts/browser/dialogue-evidence.mjs` for the pending and ready snapshots.
+  Match the current unique scratch-world input in
+  `#chat-feed article.chat-intent[data-replica="player"] .chat-intent-text`,
+  not in a master card. Compare the master turn keys before submit, while
+  the composer is locked and waiting, and after ready. The pending
+  snapshot must show the current player and waiting status together without a
+  new master card. Reload-in-flight is a separate scenario: prove which
+  request was accepted/dispatched before reloading instead of inferring it
+  from a timed-out click or from a later journal row.
+- Measure input and Send at the initial document position, including hit
+  tests. When assessing the same latest master card, scroll only the
+  transcript and collect two additional snapshots where its heading
+  and its final rendered text line are reachable. Pass those snapshots
+  to `assessDialogueReadability`. A reply taller than the feed requires
+  distinct positions. It need not fit whole in the viewport; raw child
+  bounds outside a clipping ancestor are not visible overlap with the
+  composer. Record `composer-in-viewport` and the separate result for
+  final-reply reachability in addition to the standard rendered-audit checks.
+- If no screenshot is available, use the defined rendered audit and its
+  pixel-appearance disclaimer. A missing console instrument remains
+  `BLOCKED`, not zero errors. Before publishing draft JSON through the
+  bridge, run `node --import tsx scripts/browser/validate-report.mjs <draft.json>`
+  from the repository; if an HTTP status was not captured, omit it rather
+  than inventing one. Semantic contract validation and artifact-hash
+  verification are separate checks.

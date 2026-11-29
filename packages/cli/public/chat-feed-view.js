@@ -74,6 +74,8 @@ export function clearLocalIntents() {
   finalizedFallbacks.clear();
   // A different save must not inherit the old transcript or its scroll.
   byId("chat-feed")?.replaceChildren();
+  const button = byId("latest-reply-btn");
+  if (button) button.hidden = true;
 }
 
 /**
@@ -122,7 +124,10 @@ function replyPending(turn) {
 function masterCard(texts, { turn = null, attrs = turnKeyAttrs(turn), variant = "", time = "" } = {}) {
   const prose = dedupeChainParts(texts);
   if (!prose.length) return null;
-  const node = makeNode("article", { className: "chat-turn" + (variant ? " chat-turn--" + variant : ""), attrs });
+  const node = makeNode("article", {
+    className: "chat-turn" + (variant ? " chat-turn--" + variant : ""),
+    attrs: { ...attrs, "data-replica": "master" },
+  });
   const header = makeNode("div", { className: "chat-turn-header" });
   header.appendChild(makeNode("span", { className: "chat-turn-speaker", text: "МАСТЕР" }));
   if (time) header.appendChild(makeNode("span", { className: "chat-turn-meta", text: time }));
@@ -147,8 +152,11 @@ function turnKeyAttrs(turn) {
 }
 
 function intentNode(intent, pending) {
-  const status = intent.status === "accepted" ? "Ход принят" : intent.status === "clarification" ? "Нужно уточнение" : intent.status === "offline" ? "Ждёт связи" : intent.status === "failed" ? "Не отправлено" : pending ? "Мастер отвечает…" : "Твоё намерение";
-  const node = makeNode("article", { className: "chat-intent" + (pending ? " is-pending" : "") });
+  const status = intent.status === "uncertain" ? "Исход хода пока неизвестен" : intent.status === "accepted" ? "Ход принят" : intent.status === "clarification" ? "Нужно уточнение" : intent.status === "offline" ? "Ждёт связи" : intent.status === "failed" ? "Не отправлено" : pending ? "Мастер отвечает…" : "Твоё намерение";
+  const node = makeNode("article", {
+    className: "chat-intent" + (pending ? " is-pending" : ""),
+    attrs: { "data-replica": "player" },
+  });
   node.append(
     makeNode("span", { className: "chat-intent-label", text: "ТЫ" }),
     makeNode("p", { className: "chat-intent-text", text: intent.text }),
@@ -158,7 +166,7 @@ function intentNode(intent, pending) {
 }
 
 function inquiryNodes(entry) {
-  const player = makeNode("article", { className: "chat-intent" });
+  const player = makeNode("article", { className: "chat-intent", attrs: { "data-replica": "player" } });
   player.append(
     makeNode("span", { className: "chat-intent-label", text: "ТЫ" }),
     makeNode("p", { className: "chat-intent-text", text: entry.question }),
@@ -175,7 +183,9 @@ function clarificationNode(entry) {
 }
 
 function conversationPlayerNode(turn) {
-  const player = makeNode("article", { className: "chat-intent", attrs: turnKeyAttrs(turn) });
+  const player = makeNode("article", {
+    className: "chat-intent", attrs: { ...turnKeyAttrs(turn), "data-replica": "player" },
+  });
   player.append(
     makeNode("span", { className: "chat-intent-label", text: "ТЫ" }),
     makeNode("p", { className: "chat-intent-text", text: turn.playerText }),
@@ -353,14 +363,40 @@ function conversationMatchesTurn(candidate, journalTurn, allowTimeFallback) {
   return candidate.inputClass === "action" && allowTimeFallback && candidate.worldTimeAfter === journalTurn.worldTime;
 }
 
-export function renderChatFeed(turns, conversationTurnsOrIntents = [], pendingOrSnapshot = null, _snapshotArg = null, openingArg = null) {
+function latestMasterCard(items) {
+  return Array.from(items).findLast((item) => item.getAttribute("data-replica") === "master");
+}
+
+// A long answer must open on its first line, not on the last paragraph.
+// Scroll this feed only; the document and composer keep their position.
+function revealReplica(feed, replica) {
+  const bounds = replica?.getBoundingClientRect?.();
+  const viewport = feed.getBoundingClientRect?.();
+  if (!bounds || !viewport || feed.clientHeight <= 0) {
+    feed.scrollTop = feed.scrollHeight;
+    return;
+  }
+  const top = bounds.top - viewport.top - (feed.clientTop || 0);
+  const offset = bounds.height > feed.clientHeight ? top : Math.max(top + bounds.height - feed.clientHeight, Math.min(0, top));
+  feed.scrollTop += offset;
+}
+
+/** Navigate within the transcript, without a gameplay submission. */
+export function revealLatestMasterReply() {
+  const feed = byId("chat-feed");
+  const latest = feed && latestMasterCard(feed.children);
+  if (!latest) return;
+  feed.focus?.({ preventScroll: true });
+  revealReplica(feed, latest);
+}
+
+export function renderChatFeed(turns, conversationTurnsOrIntents = [], pendingOrSnapshot = null, _snapshotArg = null, openingArg = null, { followLatest = false } = {}) {
   const feed = byId("chat-feed");
   if (!feed) return;
   const scrollTop = feed.scrollTop;
   // Stay with new replies only if the reader was at the end. A journal
   // refresh (including narration finishing) must not interrupt reading above.
-  const readingHistory = feed.clientHeight > 0 && feed.scrollHeight - feed.clientHeight - scrollTop > 2;
-  feed.replaceChildren();
+  const readingHistory = !followLatest && feed.clientHeight > 0 && feed.scrollHeight - feed.clientHeight - scrollTop > 2;
   // The four-argument form is the durable renderer contract. Keep the old
   // three-argument form for existing callers/tests while the browser hydrates.
   const newContract = arguments.length >= 4 || (Array.isArray(conversationTurnsOrIntents) && conversationTurnsOrIntents.some(isConversationTurn));
@@ -504,10 +540,13 @@ export function renderChatFeed(turns, conversationTurnsOrIntents = [], pendingOr
     if (clarification) children.push(clarificationNode(clarification));
   }
   const published = children.filter(Boolean);
+  const replyButton = byId("latest-reply-btn");
+  if (replyButton) replyButton.hidden = !latestMasterCard(published);
   if (!published.length && visibleItems.length === 0) {
-    feed.appendChild(makeNode("p", { className: "chat-empty", text: "МАСТЕР ждёт твоего решения." }));
+    feed.replaceChildren(makeNode("p", { className: "chat-empty", text: "МАСТЕР ждёт твоего решения." }));
     return;
   }
-  feed.append(...published);
-  feed.scrollTop = readingHistory ? scrollTop : feed.scrollHeight;
+  feed.replaceChildren(...published);
+  if (readingHistory) feed.scrollTop = scrollTop;
+  else revealReplica(feed, published.at(-1));
 }

@@ -1,6 +1,7 @@
 import { renderLivingWorld } from "./living-world-shell.js";
 import { renderChatFeed as renderChatFeedModel, getLocalIntents, addLocalIntent as addLocalIntentModel, addLocalInquiry as addLocalInquiryModel, removeLocalIntent as removeLocalIntentModel, bindIntentWorldTime as bindIntentWorldTimeModel, setIntentStatus as setIntentStatusModel, addClarification as addClarificationModel, clearLocalIntents as clearLocalIntentsModel, upsertConfirmedPair as upsertConfirmedPairModel, settleMasterReply as settleMasterReplyModel } from "./chat-feed-view.js";
 import { initActivityView } from "./activity-view.js";
+import { revealLatestMasterReply } from "./chat-feed-view.js";
 const overlayOpeners = new Map();
 let currentSnapshot = null;
 let currentJournal = null;
@@ -11,7 +12,7 @@ export function humanizeLatestResponse(text) {
   const cleaned = value.replace(/^Ты находишься в точке\s*\(-?\d+\s*,\s*-?\d+\)\.\s*/u, "").replace(/^Ты пытаешься:\s*/u, "").trim();
   return cleaned || value;
 }
-export function renderChatFeed(journal) { currentJournal = journal || null; renderChatFeedModel(journal?.turns, journal?.conversationTurns, getLocalIntents(), currentSnapshot, journal?.opening || null); }
+export function renderChatFeed(journal, options) { currentJournal = journal || null; renderChatFeedModel(journal?.turns, journal?.conversationTurns, getLocalIntents(), currentSnapshot, journal?.opening || null, options); }
 export function addLocalIntent(...args) { return addLocalIntentModel(...args); }
 export function addLocalInquiry(...args) { return addLocalInquiryModel(...args); }
 export function removeLocalIntent(...args) { return removeLocalIntentModel(...args); }
@@ -137,6 +138,7 @@ export function initShellView(onCommand) {
   });
   initActivityView();
   document.getElementById("open-journal-inline")?.addEventListener("click", () => openShellOverlay("journal-overlay"));
+  document.getElementById("latest-reply-btn")?.addEventListener("click", revealLatestMasterReply);
   const submitCommand = () => { const input = document.getElementById("command-input"); const value = input?.value.trim(); if (value) onCommand(value); };
   document.getElementById("command-form")?.addEventListener("submit", (event) => { event.preventDefault(); submitCommand(); });
   document.getElementById("command-input")?.addEventListener("keydown", (event) => { if (event.key === "Enter" && !event.shiftKey && !event.isComposing) { event.preventDefault(); submitCommand(); } });

@@ -41,7 +41,10 @@
         <main id="panel-game" class="skald-center" aria-label="Разговор с живым миром">
           <section class="conversation-header" aria-labelledby="conversation-title">
             <div><span class="eyebrow">ЖИВОЙ МИР</span><h1 id="conversation-title">Разговор с мастером</h1></div>
-            <button id="open-journal-inline" class="text-button" type="button">Ранее</button>
+            <div class="conversation-navigation">
+              <button id="latest-reply-btn" class="text-button" type="button" aria-controls="chat-feed" hidden>К ответу</button>
+              <button id="open-journal-inline" class="text-button" type="button">Ранее</button>
+            </div>
           </section>
           <section id="conversation-surface" class="conversation-surface" aria-label="Диалог игрока и мастера">
             <div id="chat-feed" class="chat-feed" role="log" aria-live="polite" aria-relevant="additions text" tabindex="0"></div>

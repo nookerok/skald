@@ -11,6 +11,9 @@ const browser = vi.hoisted(() => ({
   composer: vi.fn(),
   hold: vi.fn(),
   release: vi.fn(),
+  localIntent: vi.fn(),
+  feed: vi.fn(),
+  retry: undefined,
 }));
 vi.mock("../public/world-api-client.js", () => ({
   sendCommand: browser.send,
@@ -24,10 +27,10 @@ vi.mock("../public/offline-queue.js", () => ({
   readQueue: () => [], enqueueOfflineIntent: vi.fn(), removeProcessed: vi.fn(),
 }));
 vi.mock("../public/game-shell-view.js", () => ({
-  renderGameShell: browser.renderShell, renderChatFeed: vi.fn(), renderShellConnection: browser.status, setShellBusy: vi.fn(),
+  renderGameShell: browser.renderShell, renderChatFeed: browser.feed, renderShellConnection: browser.status, setShellBusy: vi.fn(),
   setShellLoading: vi.fn(), showShellError: vi.fn(), clearShellError: vi.fn(), openShellOverlay: vi.fn(),
   initShellView: (handle) => { browser.handle = handle; },
-  addLocalIntent: () => ({}), removeLocalIntent: vi.fn(), bindIntentWorldTime: vi.fn(),
+  addLocalIntent: browser.localIntent, removeLocalIntent: vi.fn(), bindIntentWorldTime: vi.fn(),
   setIntentStatus: vi.fn(), addClarification: vi.fn(), clearLocalIntents: vi.fn(),
   upsertConfirmedPair: browser.hold, settleMasterReply: browser.release,
 }));
@@ -54,7 +57,16 @@ describe("player-side reply publication", () => {
     vi.resetAllMocks();
     vi.useFakeTimers();
     vi.stubGlobal("window", { addEventListener: vi.fn(), location: { hash: "#/world/fixture" } });
-    vi.stubGlobal("document", { addEventListener: vi.fn(), getElementById: () => ({ addEventListener: vi.fn() }) });
+    const entries = new Map();
+    vi.stubGlobal("sessionStorage", {
+      getItem: (key) => entries.get(key) ?? null,
+      setItem: (key, value) => entries.set(key, value),
+      removeItem: (key) => entries.delete(key),
+    });
+    vi.stubGlobal("document", { addEventListener: vi.fn(), getElementById: (id) => ({
+      addEventListener(event, handler) { if (id === "retry-btn" && event === "click") browser.retry = handler; },
+    }) });
+    browser.localIntent.mockImplementation((input, key) => ({ input, key }));
     browser.journal.mockResolvedValue({ turns: [], conversationTurns: [] });
     browser.fetchShell.mockResolvedValue({ body: { ok: true, snapshot: {} } });
     browser.send.mockResolvedValue({ status: 200, body: { ok: true, masterTurn, conversationTurn } });
@@ -99,6 +111,97 @@ describe("player-side reply publication", () => {
     expect(browser.release).toHaveBeenCalledWith("reply-handle");
     expect(browser.composer).toHaveBeenLastCalledWith("idle");
     expect(browser.send).not.toHaveBeenCalled();
+  });
+
+  it("paints and remembers the submitted replica before the first POST can resolve", async () => {
+    let receive;
+    browser.send.mockImplementationOnce(() => new Promise((resolve) => { receive = resolve; }));
+    await import("../public/app.js");
+    await vi.advanceTimersByTimeAsync(0);
+    const { readPendingCommand } = await import("../public/pending-command.js");
+    const submit = browser.handle("Осматриваю двор");
+    expect(readPendingCommand("fixture")).toMatchObject({ input: "Осматриваю двор", idempotencyKey: "same-key" });
+    expect(browser.localIntent).toHaveBeenCalledWith("Осматриваю двор", "same-key");
+    expect(browser.feed.mock.lastCall[1]).toEqual({ followLatest: true });
+    expect(browser.feed.mock.invocationCallOrder.at(-1)).toBeLessThan(browser.send.mock.invocationCallOrder[0]);
+    expect(browser.composer).toHaveBeenLastCalledWith("submitting");
+    receive({ status: 200, body: { ok: true, masterTurn, conversationTurn } });
+    await vi.advanceTimersByTimeAsync(200);
+    await submit;
+    expect(readPendingCommand("fixture")).toBeNull();
+  });
+
+  it("reloads a pre-receipt replica and waits for its precise journal key without sending again", async () => {
+    const { rememberPendingCommand, readPendingCommand } = await import("../public/pending-command.js");
+    rememberPendingCommand("fixture", "Осматриваю двор", "already-sent");
+    browser.journal.mockResolvedValue({ turns: [ready], conversationTurns: [{ ...conversationTurn, idempotencyKey: "different" }] });
+    browser.fetchShell.mockResolvedValueOnce({ body: { ok: true, snapshot: { worldTime: 7 } } })
+      .mockResolvedValueOnce({ body: { ok: true, snapshot: { worldTime: 8 } } });
+    await import("../public/app.js");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(browser.localIntent).toHaveBeenCalledWith("Осматриваю двор", "already-sent");
+    expect(browser.composer).toHaveBeenLastCalledWith("submitting");
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(readPendingCommand("fixture")?.idempotencyKey).toBe("already-sent");
+    expect(browser.send).not.toHaveBeenCalled();
+
+    browser.journal.mockResolvedValue({ turns: [pending], conversationTurns: [{ ...conversationTurn, idempotencyKey: "already-sent" }] });
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(readPendingCommand("fixture")).toBeNull();
+    expect(browser.renderShell).toHaveBeenLastCalledWith({ worldTime: 8 });
+    expect(browser.composer).toHaveBeenLastCalledWith("waiting_for_narration");
+    browser.journal.mockResolvedValue({ turns: [ready], conversationTurns: [{ ...conversationTurn, idempotencyKey: "already-sent" }] });
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(browser.composer).toHaveBeenLastCalledWith("idle");
+    expect(browser.status).toHaveBeenLastCalledWith("ready", "Готов");
+    expect(browser.send).not.toHaveBeenCalled();
+  });
+
+  it("allows only explicit same-key retry after bounded uncertainty and holds the key on a 5xx", async () => {
+    const { rememberPendingCommand, readPendingCommand } = await import("../public/pending-command.js");
+    rememberPendingCommand("fixture", "Осматриваю двор", "already-sent");
+    await import("../public/app.js");
+    await vi.advanceTimersByTimeAsync(45000);
+    expect(browser.composer).toHaveBeenLastCalledWith("retryable_failure");
+    await browser.handle("Сделать следующий ход");
+    expect(browser.send).not.toHaveBeenCalled();
+    browser.send.mockResolvedValueOnce({ status: 500, body: { ok: false } });
+    browser.retry();
+    await vi.advanceTimersByTimeAsync(200);
+    expect(browser.send).toHaveBeenCalledTimes(1);
+    expect(browser.send).toHaveBeenCalledWith("Осматриваю двор", "already-sent");
+    expect(readPendingCommand("fixture")?.idempotencyKey).toBe("already-sent");
+    expect(browser.composer).toHaveBeenLastCalledWith("retryable_failure");
+  });
+
+  it("a pending receipt in another save never affects the opened save", async () => {
+    const { rememberPendingCommand, readPendingCommand } = await import("../public/pending-command.js");
+    rememberPendingCommand("other", "Реплика другого мира", "foreign");
+    await import("../public/app.js");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(browser.localIntent).not.toHaveBeenCalled();
+    expect(browser.send).not.toHaveBeenCalled();
+    expect(browser.composer).toHaveBeenLastCalledWith("idle");
+    expect(readPendingCommand("other")?.idempotencyKey).toBe("foreign");
+  });
+
+  it("retains explicit same-key retry in the current tab even if browser storage is blocked", async () => {
+    vi.stubGlobal("sessionStorage", {
+      getItem() { throw new Error("Storage blocked"); },
+      setItem() { throw new Error("Storage blocked"); },
+    });
+    browser.send.mockRejectedValueOnce(new Error("Connection lost"));
+    await import("../public/app.js");
+    await vi.advanceTimersByTimeAsync(0);
+    const submit = browser.handle("Осматриваю двор");
+    await vi.advanceTimersByTimeAsync(200);
+    await submit;
+    expect(browser.composer).toHaveBeenLastCalledWith("retryable_failure");
+    await browser.handle("Следующий ход");
+    expect(browser.send).toHaveBeenCalledTimes(1);
+    browser.retry();
+    await vi.advanceTimersByTimeAsync(200);
+    expect(browser.send).toHaveBeenNthCalledWith(2, "Осматриваю двор", "same-key");
   });
 
   it("never paints a late shell GET from the previous save into the newly opened save", async () => {

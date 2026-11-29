@@ -312,8 +312,21 @@ button:focus-visible,input:focus-visible,textarea:focus-visible,[role=button]:fo
  .conversation-surface .chat-empty{flex:1 0 auto;min-height:0;padding:16px;color:#9aaeb0;font-family:var(--aaa-display);font-size:1rem}
  .command-dock{margin-block-start:12px}
  .conversation-surface .chat-feed:focus-visible{outline:2px solid var(--aaa-cyan);outline-offset:-6px}
+ .conversation-navigation{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:4px}
  .conversation-header .text-button{min-height:44px}
- @media(max-width:760px){.conversation-header{padding-inline:0}.conversation-surface .chat-feed{padding:16px 12px 22px}.conversation-surface .chat-intent,.conversation-surface .chat-turn{max-width:94%}.conversation-header h1{font-size:1.35rem}}
+ .conversation-header .text-button[hidden]{display:none}
+ .conversation-surface .chat-feed>article{flex-shrink:0}
+ @media(max-width:760px){
+   .conversation-header{padding:0 0 8px;gap:8px;align-items:center}
+   .conversation-header h1{font-size:1.35rem}
+   .conversation-navigation{flex:0 0 auto;max-width:48%}
+   .conversation-header .text-button{padding-inline:8px}
+   .conversation-surface .chat-feed{padding:10px 10px 12px}
+   .conversation-surface .chat-intent,.conversation-surface .chat-turn{max-width:100%}
+   .command-dock{margin-block-start:8px;padding-block:4px 8px}
+   .command-dock .command-line{padding:8px 10px;row-gap:4px}
+   .command-dock .command-input{min-height:56px;padding-block:4px;font-size:1rem}
+ }
 
 
 /* Atlas map geometry: no tile seams, only observer-owned territories and memory traces. */

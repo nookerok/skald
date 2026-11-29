@@ -1,5 +1,6 @@
 import { sendCommand, fetchState, fetchGameShell, setCurrentWorld, createRequestKey, submitOfflineEnvelope } from "./world-api-client.js";
-import { readQueue, enqueueOfflineIntent, removeProcessed } from "./offline-queue.js";
+import { readQueue, removeProcessed } from "./offline-queue.js";
+import { forgetPendingCommand, PENDING_RECEIPT_GRACE_MS, readPendingCommand, rememberPendingCommand } from "./pending-command.js";
 import { renderGameShell, renderChatFeed, renderShellConnection, setShellBusy, setShellLoading, showShellError, clearShellError, initShellView, openShellOverlay, addLocalIntent, removeLocalIntent, bindIntentWorldTime, setIntentStatus, addClarification, clearLocalIntents, upsertConfirmedPair, settleMasterReply } from "./game-shell-view.js";
 import { createNarrationPoll, resolveNarrationPollState, pendingCommandNarration, pendingJournalNarration } from "./narration-poll.js";
 import { loadJournal, renderJournal } from "./journal-view.js";
@@ -20,13 +21,13 @@ import { renderLivingWorldMap } from "./living-world-shell.js";
 let state = createInitialState();
 let interactionReady = false;
 let currentWorldId = null;
-let lastKnownRevision = 0;
 let latestJournal = null;
 let journalRequestGeneration = 0;
 let shellRequestGeneration = 0;
 let discoveryRequestGeneration = 0;
 let commandGeneration = 0;
 let narrationOwner = null;
+let recoveringCommand = null;
 const settledNarrationHandles = new Set();
 
 /**
@@ -88,6 +89,7 @@ function stopNarrationRefresh() {
   discoveryRequestGeneration += 1;
   narrationPoll.stop();
   narrationOwner = null;
+  recoveringCommand = null;
   settledNarrationHandles.clear();
 }
 
@@ -98,6 +100,46 @@ function resumeNarration(commandTarget = null) {
     return scheduleNarrationRefresh(commandTarget);
   }
   return scheduleNarrationRefresh(pendingJournalNarration(latestJournal, settledNarrationHandles));
+}
+
+/**
+ * A reload can interrupt transport before the server has journaled the move.
+ * Observe only that exact receipt, with bounded polling and no second send.
+ */
+async function recoverPendingCommand(ticket, isCurrent) {
+  const { worldId, envelope, intent } = ticket;
+  const ownsRecovery = () => isCurrent() && recoveringCommand === ticket && !isExitInProgress();
+  const deadline = envelope.startedAt + PENDING_RECEIPT_GRACE_MS;
+  while (ownsRecovery()) {
+    if (latestJournal?.conversationTurns?.some((turn) => turn.idempotencyKey === envelope.idempotencyKey)) {
+      forgetPendingCommand(worldId, envelope.idempotencyKey);
+      removeLocalIntent(intent);
+      renderChatFeed(latestJournal);
+      // The initial snapshot may have preceded the commit observed in the
+      // journal. Reconcile the current save before enabling another send.
+      await refreshShell();
+      if (!ownsRecovery()) return;
+      recoveringCommand = null;
+      if (!resumeNarration()) {
+        setComposerState(COMPOSER.IDLE);
+        renderShellConnection("ready", "Готов");
+      }
+      return;
+    }
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) {
+      recoveringCommand = null;
+      dispatch("COMMAND_START", { input: envelope.input, key: envelope.idempotencyKey });
+      dispatch("COMMAND_TIMEOUT");
+      setIntentStatus(intent, "uncertain");
+      renderChatFeed(latestJournal);
+      setComposerState(COMPOSER.RETRYABLE_FAILURE);
+      renderShellConnection("error");
+      return;
+    }
+    await new Promise((resolve) => setTimeout(resolve, Math.min(2000, remaining)));
+    if (ownsRecovery()) await refreshJournal();
+  }
 }
 
 function renderOfflineBanner(text) {
@@ -139,7 +181,6 @@ async function flushOfflineQueue() {
     if (resolution === "accepted") {
       setIntentStatus(sessionIntent, "accepted");
       if (Number.isFinite(result.body.state?.worldTime)) bindIntentWorldTime(sessionIntent, result.body.state.worldTime);
-      if (result.body.state?.eventNumber) lastKnownRevision = result.body.state.eventNumber;
       renderOfflineBanner(`«${envelope.input}» — записано с опозданием.`);
       await refreshShell();
       await refreshJournal();
@@ -167,7 +208,7 @@ function dispatch(action, payload) {
   state = transition(state, action, payload);
   // The composer owns the single pending announcement. Journal polling
   // must not repeatedly replace it with the reducer's prior command state.
-  if (!narrationOwner) renderStatus(state);
+  if (!narrationOwner && !recoveringCommand) renderStatus(state);
   renderJournalStatus(state);
 }
 async function refreshShell() {
@@ -229,13 +270,21 @@ function renderIntentClarification(intent, body) {
   renderChatFeed(latestJournal);
 }
 async function handle(input, overrideKey) {
-  if (!interactionReady || state.command === CMD.PENDING || narrationOwner || isExitInProgress()) return;
+  if (!interactionReady || state.command === CMD.PENDING || narrationOwner || recoveringCommand || isExitInProgress()) return;
   const worldId = currentWorldId;
+  const unsettledKey = readPendingCommand(worldId)?.idempotencyKey
+    ?? ([CMD.TIMEOUT, CMD.TRANSPORT_FAILED].includes(state.command) ? state.pendingKey : null);
+  if (unsettledKey && unsettledKey !== overrideKey) {
+    renderShellConnection("error", "Исход прошлого хода пока неизвестен. Повтори его кнопкой «Повторить».");
+    return;
+  }
   const generation = ++commandGeneration;
   const isCurrent = () => worldId === currentWorldId && generation === commandGeneration;
   const key = overrideKey || createRequestKey();
   const pendingStartedAt = performance.now();
   const sessionIntent = addLocalIntent(input, key);
+  rememberPendingCommand(worldId, input, key);
+  setIntentStatus(sessionIntent, "submitting");
   // Single composer owner: the machine locks everything in one cycle and
   // decides the landing state per outcome below (finally applies it).
   let composerAfter = COMPOSER.IDLE;
@@ -244,6 +293,7 @@ async function handle(input, overrideKey) {
   dispatch("COMMAND_START", { input, key });
   setComposerState(COMPOSER.SUBMITTING);
   setShellBusy(true, "Разбираем намерение…");
+  renderChatFeed(latestJournal, { followLatest: true });
   // Status text «МАСТЕР отвечает…» is owned by the composer state machine;
   // only the connection dot is updated here.
   renderShellConnection("pending");
@@ -252,7 +302,11 @@ async function handle(input, overrideKey) {
     // The request was addressed to the old save; let its own journal recover
     // the result instead of inserting it in the newly opened dialogue.
     if (!isCurrent()) return;
+    // The write may already have committed even without a readable 5xx/timeout
+    // receipt. Keep the original key and don't guess the outcome.
+    if (!result.body || result.status >= 500 || result.status === 408) throw new Error("No definitive command receipt");
     authoritativeReceipt = result.body?.ok === true;
+    if (authoritativeReceipt || (result.status >= 400 && result.status < 500)) forgetPendingCommand(worldId, key);
     commandTarget = pendingCommandNarration(result.body);
     if (result.body?.ok && result.body?.status === "inquiry") {
       removeLocalIntent(sessionIntent);
@@ -297,7 +351,6 @@ async function handle(input, overrideKey) {
     if (result.body?.ok) {
       await keepPendingVisible(pendingStartedAt);
       if (!isCurrent()) return;
-      if (result.body.state?.eventNumber) lastKnownRevision = result.body.state.eventNumber;
       setIntentStatus(sessionIntent, "accepted");
       if (sessionIntent && Number.isFinite(result.body.state?.worldTime)) {
         bindIntentWorldTime(sessionIntent, result.body.state.worldTime);
@@ -347,13 +400,9 @@ async function handle(input, overrideKey) {
     }
     dispatch(error?.name === "AbortError" ? "COMMAND_TIMEOUT" : "COMMAND_TRANSPORT_FAIL");
     composerAfter = composerStateAfterSubmit({ transportFailed: true });
-    setIntentStatus(sessionIntent, "offline");
+    setIntentStatus(sessionIntent, "uncertain");
     renderChatFeed(latestJournal);
     renderShellConnection("error", "Связь прервана");
-    if (currentWorldId) {
-      enqueueOfflineIntent(currentWorldId, { input, idempotencyKey: key, baseRevision: lastKnownRevision });
-      renderOfflineBanner(`«${input}» сохранено — отправим, когда связь вернётся.`);
-    }
   } finally {
     if (isCurrent()) {
       setComposerState(narrationOwner ? COMPOSER.WAITING_FOR_NARRATION : composerAfter);
@@ -369,9 +418,11 @@ async function connect() {
   clearLocalIntents();
   latestJournal = null;
   interactionReady = false;
-  // Fresh boot always starts from an unlocked composer: a reload during a
-  // pending submit must never leave the controls disabled.
-  setComposerState(COMPOSER.IDLE);
+  const restored = readPendingCommand(worldId);
+  const ticket = restored ? { worldId, envelope: restored, intent: addLocalIntent(restored.input, restored.idempotencyKey) } : null;
+  recoveringCommand = ticket;
+  setComposerState(ticket ? COMPOSER.SUBMITTING : COMPOSER.IDLE);
+  if (ticket) renderChatFeed(latestJournal);
   dispatch("RECONNECT");
   // Cover the static shell frame (hardcoded «Ход 0» placeholders) with the
   // loading dialog until the first snapshot renders — without this the shell
@@ -399,13 +450,19 @@ async function connect() {
     return;
   }
   dispatch("BOOT_SUCCESS", { turns: stateResult.body.state?.eventNumber || 0 });
-  if (stateResult.body.state?.eventNumber) lastKnownRevision = stateResult.body.state.eventNumber;
   await refreshJournal();
   if (!isCurrent()) return;
   await refreshDiscoveries();
   if (!isCurrent()) return;
   interactionReady = true;
   dispatch("RECONNECT_SUCCESS");
+  if (ticket) {
+    renderShellConnection("pending");
+    setShellLoading(false);
+    setShellBusy(false);
+    void recoverPendingCommand(ticket, isCurrent);
+    return;
+  }
   renderShellConnection("ready", "Мир слушает");
   await flushOfflineQueue();
   if (!isCurrent()) return;

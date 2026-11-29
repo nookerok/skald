@@ -1,3 +1,20 @@
+# Pending receipt recovery and mobile dialogue evidence (local candidate)
+
+- Show the submitted player replica before POST; store the short-lived
+  in-flight identity on this tab and save. After reload only read the journal
+  for that exact receipt; never auto-POST. Refresh the world snapshot before
+  releasing the composer. On uncertain outcome, Retry uses the original key.
+- Keep a long answer readable from its beginning, with «К ответу» for
+  navigation and a smaller mobile composer. No new Domain Events.
+- The browser QA collector separates player and master replicas and measures
+  visible overlap within the clip box. A long answer must prove both its start
+  and end at measured scroll offsets. Validate QA semantics before publishing
+  and verify receipt hashes separately. The old receipt is immutable.
+- Repository gate: `npm run validate` PASS on Node v22.23.1. The historical
+  `66c69ac7` JSON was separately rejected by the project's semantic report
+  validator; its verified file delivery is not a visual/behavioral PASS.
+- No new deployment or external browser acceptance is claimed by this block.
+
 # Master reply publication and addressee continuity (2026-11-29, deployed)
 
 - Candidate `4ec47af` implemented one complete master card per accepted turn
@@ -20,7 +37,8 @@
   75. It used a reduced ACK because the CUA surface has no console capture.
   Report JSON SHA-256 `260b49b45b751a54bc781a8ff4123836ac77f11332af540c1afa1074eeb9f7cc`;
   Markdown SHA-256 `48180fb6e6d5c7ca4f42d55fa09682d309ade9e7fbb5c1ebbe0ce4f18d0b2ace`.
-- The official FAIL is not a product regression on the requested proof:
+- Supplemental observations narrow the official FAIL but do not prove the
+  pre-receipt reload path or mobile acceptance:
   - It marked pending UI FAIL because its snapshot looked for the player replica
     among `.chat-turn` cards. An independent recheck on the same scratch world
     using `.chat-intent` observed the player replica, «Мастер отвечает…», a

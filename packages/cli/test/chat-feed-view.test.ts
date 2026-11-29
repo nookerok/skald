@@ -77,6 +77,40 @@ describe("Chronicle Feed (ADR-0024) — chat core", () => {
     expect(feed.children).toHaveLength(0);
   });
 
+  it("follows the beginning of a tall new reply without scrolling the page or hiding its tail", async () => {
+    const { renderChatFeed, revealLatestMasterReply, clearLocalIntents } = await import("../public/chat-feed-view.js");
+    clearLocalIntents();
+    const feed = doc.feed;
+    Object.assign(feed, { clientHeight: 140, clientTop: 1, scrollHeight: 2042, scrollTop: 1318 });
+    feed.getBoundingClientRect = () => ({ top: 325 });
+    feed.focus = vi.fn();
+    const original = doc.createElement;
+    doc.createElement = (tag) => {
+      const node = original(tag);
+      if (tag === "article") node.getBoundingClientRect = () => ({ top: 1832 - feed.scrollTop, height: 372 });
+      return node;
+    };
+    renderChatFeed([turn(1, "Длинный ответ на узком экране.")], [], [], null, null, { followLatest: true });
+    expect(feed.children[0].attributes["data-replica"]).toBe("master");
+    expect(feed.scrollTop).toBe(1506);
+    feed.scrollTop = 1750; // Reader is near the last paragraph.
+    renderChatFeed([turn(1, "Длинный ответ на узком экране.")]);
+    expect(feed.scrollTop).toBe(1750);
+    revealLatestMasterReply();
+    expect(feed.focus).toHaveBeenCalledWith({ preventScroll: true });
+    expect(feed.scrollTop).toBe(1506);
+  });
+
+  it("exposes typed player and master replicas, never labelling an unknown outcome as ready", async () => {
+    const { renderChatFeed, clearLocalIntents } = await import("../public/chat-feed-view.js");
+    clearLocalIntents();
+    renderChatFeed([], [], [{ text: "Осмотреть берег.", worldTime: null, status: "uncertain" }], null);
+    expect(doc.feed.children).toHaveLength(1);
+    expect(doc.feed.children[0].attributes["data-replica"]).toBe("player");
+    expect(allText(doc.feed)).toContain("Исход хода пока неизвестен");
+    expect(allText(doc.feed)).not.toContain("Мастер отвечает…");
+  });
+
   it("renders one stable opening bubble above the chronicle", async () => {
     const { renderChatFeed, clearLocalIntents } = await import("../public/chat-feed-view.js");
     clearLocalIntents();
