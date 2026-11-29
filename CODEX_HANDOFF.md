@@ -1,3 +1,33 @@
+# Command receipt filtering and scroll stability (2026-11-29, candidate e0b0e60, deploy BLOCKED)
+
+- Candidate `e0b0e60` fixes the remaining receipt and interface gaps:
+  - receipt lookup now reads the saved command replay envelope, so `advance`
+    outcomes without a dialogue replica and saved 400 refusals are definitive
+    receipts instead of 404s;
+  - turn-backed receipts re-publish the filtered conversation DTO and current
+    narration lifecycle (`ready`/`pending`/`unavailable`), never the raw stored
+    response text;
+  - a journal refresh of the same long reply no longer jumps the reader back
+    to the card heading after they reached its final line;
+  - reload recovery continues while the exit overlay is open, so choosing
+    «Остаться» cannot leave the composer locked.
+- Regression coverage: filtered and narrated receipts, advance without a
+  replica, saved 400 refusal, exit-during-recovery, same-reply end stability,
+  pending-to-ready bottom padding, and 501-turn journal cursor pagination.
+  Full `npm run validate` PASS: 271 files, 3523 passed / 1 skipped.
+- Published fast-forward `7e0f214..e0b0e60` and verified the clean clone
+  `e0b0e60` with `npm ci` + `npm run validate`.
+- Deployment attempt on the Pi stopped **before fast-forward**:
+  `Error: database or disk is full` while creating the pre-update backup.
+  Root filesystem is 15G, 14G used, **0 available**; data is 5.5G,
+  `skald-data/backups` is 1.8G. Pi remains on `7890fec`; service and all three
+  timers active, health 200. The failed partial backup is
+  `/home/nooker/skald-data/backups/backup-7890fec01f5e99d90829a75a3069ab38a4d318fe-pre-update-20261129-174207.sqlite`
+  (60M, not a valid rollback artifact). No code was switched and no backup was
+  deleted. Next step requires an explicit storage/backup-retention decision
+  before rerunning the updater. Browser acceptance for `e0b0e60` is therefore
+  still open.
+
 # Receipt lookup and current-reply scrolling fix (2026-11-29, deployed)
 
 - Candidate `7890fec` fixes the two reviewed P1s:
