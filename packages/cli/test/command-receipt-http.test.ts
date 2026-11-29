@@ -67,27 +67,110 @@ describe("world-scoped command receipt lookup", () => {
 
     const latest = await api(`/api/worlds/${worldId}/command-receipt?key=receipt-501`);
     expect(latest.status).toBe(200);
-    expect(latest.body.conversationTurn).toMatchObject({
+    expect(latest.body.receipt.statusCode).toBe(200);
+    expect(latest.body.receipt.body.conversationTurn).toMatchObject({
       turnSeq: 501,
       idempotencyKey: "receipt-501",
       playerText: "Реплика 501",
       responseText: "Ответ 501",
     });
-    expect(latest.body.masterTurn).toMatchObject({
+    expect(latest.body.receipt.body.masterTurn).toMatchObject({
       worldTimeBefore: 0,
       worldTimeAfter: 1,
       deterministicText: "Ответ 501",
     });
-    expect(latest.body.narrationState).toBe("not_requested");
+    expect(latest.body.receipt.body.narrationState).toBe("not_requested");
 
     // This key is outside the latest page, so it can only be found by its
     // world-scoped receipt, not by waiting for the transcript window.
     const older = await api(`/api/worlds/${worldId}/command-receipt?key=receipt-1`);
     expect(older.status).toBe(200);
-    expect(older.body.conversationTurn).toMatchObject({
+    expect(older.body.receipt.body.conversationTurn).toMatchObject({
       turnSeq: 1,
       idempotencyKey: "receipt-1",
       playerText: "Реплика 1",
+    });
+  });
+
+  it("publishes the filtered turn and narration fields, never the raw stored text", async () => {
+    store.recordConversationTurn({
+      worldId,
+      correlationId: "receipt-filtered-correlation",
+      idempotencyKey: "receipt-filtered",
+      requestHash: "receipt-filtered-hash",
+      playerText: "Осмотреться",
+      inputClass: "action",
+      worldTimeBefore: 0,
+      worldTimeAfter: 1,
+      responseKind: "action_outcome",
+      responseText: "Секрет contact:secret и координаты (12, 34)",
+    });
+    const response = await api(`/api/worlds/${worldId}/command-receipt?key=receipt-filtered`);
+    expect(response.status).toBe(200);
+    const receipt = response.body.receipt.body;
+    expect(receipt.conversationTurn.responseText).toBe("Подробности пока неясны.");
+    expect(receipt.masterTurn.deterministicText).toBe("Подробности пока неясны.");
+    expect(JSON.stringify(response.body)).not.toContain("contact:secret");
+    expect(JSON.stringify(response.body)).not.toContain("(12, 34)");
+  });
+
+  it("publishes ready narration and the filtered turn through the receipt", async () => {
+    store.recordConversationTurn({
+      worldId,
+      correlationId: "receipt-narrated-correlation",
+      idempotencyKey: "receipt-narrated",
+      requestHash: "receipt-narrated-hash",
+      playerText: "Осмотреться",
+      inputClass: "action",
+      worldTimeBefore: 0,
+      worldTimeAfter: 1,
+      responseKind: "action_outcome",
+      responseText: "Ты осматриваешься.",
+    });
+    store.saveTurnNarration(worldId, 1, {
+      text: "Ты осматриваешься. Ветер шевелит траву.",
+      model: "receipt-test",
+      usedFallback: false,
+      fallbackReason: null,
+      latencyMs: 0,
+    }, "receipt-narrated-correlation");
+    const response = await api(`/api/worlds/${worldId}/command-receipt?key=receipt-narrated`);
+    expect(response.status).toBe(200);
+    expect(response.body.receipt.body.narrationState).toBe("ready");
+    expect(response.body.receipt.body.narrationText).toBe("Ты осматриваешься. Ветер шевелит траву.");
+    expect(response.body.receipt.body.masterTurn.narration).toEqual({
+      status: "ready",
+      text: "Ты осматриваешься. Ветер шевелит траву.",
+    });
+  });
+
+  it("returns the saved command envelope for advance outcomes without a dialogue turn", async () => {
+    const command = await api(`/api/worlds/${worldId}/command`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ input: "advance 2", idempotencyKey: "receipt-advance" }),
+    });
+    expect(command.status).toBe(200);
+    expect(command.body.ok).toBe(true);
+    expect(command.body.conversationTurn).toBeUndefined();
+
+    const response = await api(`/api/worlds/${worldId}/command-receipt?key=receipt-advance`);
+    expect(response.status).toBe(200);
+    expect(response.body.receipt.statusCode).toBe(200);
+    expect(response.body.receipt.body).toMatchObject({ ok: true });
+    expect(response.body.receipt.body.state).toBeDefined();
+    expect(response.body.receipt.body.conversationTurn).toBeUndefined();
+  });
+
+  it("returns a saved 400 refusal as a definitive receipt, not a 404", async () => {
+    store.saveCommandReplay(worldId, "receipt-refused", "receipt-refused-hash", 400,
+      JSON.stringify({ ok: false, error: { code: "invalid_request", message: "Сохранённый отказ" } }));
+    const response = await api(`/api/worlds/${worldId}/command-receipt?key=receipt-refused`);
+    expect(response.status).toBe(200);
+    expect(response.body.receipt.statusCode).toBe(400);
+    expect(response.body.receipt.body).toMatchObject({
+      ok: false,
+      error: { code: "invalid_request", message: "Сохранённый отказ" },
     });
   });
 

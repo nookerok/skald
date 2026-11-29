@@ -108,18 +108,25 @@ function resumeNarration(commandTarget = null) {
  */
 async function recoverPendingCommand(ticket, isCurrent) {
   const { worldId, envelope, intent } = ticket;
-  const ownsRecovery = () => isCurrent() && recoveringCommand === ticket && !isExitInProgress();
+  const ownsRecovery = () => isCurrent() && recoveringCommand === ticket;
   const deadline = envelope.startedAt + PENDING_RECEIPT_GRACE_MS;
   while (ownsRecovery()) {
     // The journal is a bounded page, not the authoritative acceptance lookup.
     // Ask for this exact command key in this exact world first.
     const receipt = await fetchCommandReceipt(worldId, envelope.idempotencyKey);
     if (!ownsRecovery()) return;
-    if (receipt.status === 200 && receipt.body?.ok
-      && receipt.body.conversationTurn && receipt.body.masterTurn) {
+    const receiptEnvelope = receipt.body?.receipt;
+    const commandBody = receiptEnvelope?.body
+      ?? (receipt.body?.conversationTurn ? receipt.body : null);
+    if (receipt.status === 200 && receipt.body?.ok && commandBody) {
+      const commandStatus = Number.isFinite(receiptEnvelope?.statusCode) ? receiptEnvelope.statusCode : 200;
+      const failed = commandStatus >= 400 || commandBody.ok === false;
       forgetPendingCommand(worldId, envelope.idempotencyKey);
-      removeLocalIntent(intent);
-      upsertConfirmedPair(receipt.body.conversationTurn, receipt.body.masterTurn);
+      if (failed) setIntentStatus(intent, "failed");
+      else removeLocalIntent(intent);
+      if (!failed && commandBody.conversationTurn && commandBody.masterTurn) {
+        upsertConfirmedPair(commandBody.conversationTurn, commandBody.masterTurn);
+      }
       renderChatFeed(latestJournal);
       // The initial snapshot may have preceded the commit observed in the
       // receipt. Reconcile the current save before enabling another send.
@@ -127,9 +134,14 @@ async function recoverPendingCommand(ticket, isCurrent) {
       if (!ownsRecovery()) return;
       await refreshJournal();
       if (!ownsRecovery()) return;
-      const commandTarget = pendingCommandNarration(receipt.body);
-      const armsNarration = resumeNarration(commandTarget);
       recoveringCommand = null;
+      if (failed) {
+        setComposerState(COMPOSER.IDLE);
+        renderShellConnection("error", commandBody.error?.message ?? "Ход не был принят.");
+        return;
+      }
+      const commandTarget = pendingCommandNarration(commandBody);
+      const armsNarration = resumeNarration(commandTarget);
       if (!armsNarration) {
         setComposerState(COMPOSER.IDLE);
         renderShellConnection("ready", "Готов");

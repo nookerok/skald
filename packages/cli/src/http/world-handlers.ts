@@ -85,7 +85,7 @@ import {
 } from "../conversation/builder.js";
 import type { TurnMemoryFocus, TurnMemoryInput } from "../conversation/builder.js";
 import type { ConversationMemoryShownList, ConversationMemoryShownGroup, ConversationMemoryClarificationOption, ConversationMemoryMetadataV1, ConversationResponseKind, FramedClarification } from "../conversation/types.js";
-import { buildMasterTurn, masterTurnKindOf } from "../conversation/master-turn.js";
+import { buildMasterTurn, masterTurnKindOf, withMasterTurnNarration } from "../conversation/master-turn.js";
 import type { MasterTurnDTO } from "../conversation/master-turn.js";
 import { composeMasterTurnResponse } from "../conversation/master-turn-response.js";
 import { buildMasterConversationContext, EMPTY_MASTER_CONVERSATION } from "../conversation/context-builder.js";
@@ -1800,37 +1800,65 @@ export function handleWorldJournal(runtime: WorldRuntime, url: URL): JsonRespons
 
 /**
  * Exact accepted-command receipt by idempotency key, independent of the
- * dialogue page window. The journal is a bounded read model; a command may be
- * committed while its turn falls outside the current page. Recovery must ask
- * for that key directly in this world instead of waiting for a journal row.
+ * dialogue page window. The saved command envelope is the outcome contract:
+ * advance/wait may have no conversation turn, and a definitive 400 refusal has
+ * no replica either. A turn, when present, is re-published through the same
+ * filtered DTO and narration lifecycle as the normal response and journal.
  */
 export function handleWorldCommandReceipt(runtime: WorldRuntime, url: URL): JsonResponse {
   const key = url.searchParams.get("key") ?? "";
   if (key.length < 1 || key.length > 128) return error("invalid_request", "key must be 1-128 chars", 400);
+  const replay = runtime.store.getCommandReplay(runtime.worldId, key);
   const turn = runtime.store.getConversationTurn(runtime.worldId, key);
-  if (!turn) return error("receipt_not_found", "command receipt not found", 404);
-  const narration = runtime.store.getTurnNarrations(runtime.worldId)
-    .get(narrationKey(turn.worldTimeAfter, turn.correlationId));
-  const narrationState = resolveNarrationState(
-    { hasNonFallback: Boolean(narration && !narration.usedFallback) },
-    runtime.narration.statusOf(turn.worldTimeAfter, turn.correlationId),
-  );
-  const masterTurn = buildMasterTurn({
-    worldId: runtime.worldId,
-    idempotencyKey: key,
-    kind: masterTurnKindOf(turn.responseKind),
-    worldTimeBefore: turn.worldTimeBefore,
-    worldTimeAfter: turn.worldTimeAfter,
-    deterministicText: turn.responseText,
-    narrationPending: narrationState === "pending",
-  });
-  return json({
-    ok: true,
-    conversationTurn: toConversationTurnDTO(turn),
-    masterTurn,
-    narrationState,
-    ...(narrationState === "ready" && narration ? { narrationText: narration.text } : {}),
-  });
+  if (!replay && !turn) return error("receipt_not_found", "command receipt not found", 404);
+
+  let statusCode = 200;
+  let body: Record<string, unknown> = { ok: true };
+  if (replay) {
+    try {
+      const parsed = JSON.parse(replay.responseBody) as unknown;
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        return error("receipt_invalid", "stored command receipt is not an object", 500);
+      }
+      body = parsed as Record<string, unknown>;
+      statusCode = replay.statusCode;
+    } catch {
+      return error("receipt_invalid", "stored command receipt is invalid", 500);
+    }
+  }
+
+  if (turn) {
+    const conversationTurn = toConversationTurnDTO(turn);
+    const narration = runtime.store.getTurnNarrations(runtime.worldId)
+      .get(narrationKey(turn.worldTimeAfter, turn.correlationId));
+    const narrationState = resolveNarrationState(
+      { hasNonFallback: Boolean(narration && !narration.usedFallback) },
+      runtime.narration.statusOf(turn.worldTimeAfter, turn.correlationId),
+    );
+    let masterTurn = buildMasterTurn({
+      worldId: runtime.worldId,
+      idempotencyKey: key,
+      kind: masterTurnKindOf(turn.responseKind),
+      worldTimeBefore: turn.worldTimeBefore,
+      worldTimeAfter: turn.worldTimeAfter,
+      deterministicText: conversationTurn.responseText,
+      narrationPending: narrationState === "pending",
+    });
+    if (narrationState === "ready" && narration) {
+      masterTurn = withMasterTurnNarration(masterTurn, "ready", narration.text);
+    } else if (narrationState === "unavailable") {
+      masterTurn = withMasterTurnNarration(masterTurn, "unavailable");
+    }
+    body = {
+      ...body,
+      conversationTurn,
+      masterTurn,
+      narrationState,
+      ...(narrationState === "ready" && narration ? { narrationText: narration.text } : {}),
+    };
+  }
+
+  return json({ ok: true, receipt: { statusCode, body } });
 }
 
 export function handleWorldDiscoveries(runtime: WorldRuntime): JsonResponse {

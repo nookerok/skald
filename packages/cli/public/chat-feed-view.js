@@ -367,7 +367,7 @@ function conversationMatchesTurn(candidate, journalTurn, allowTimeFallback) {
 }
 
 function latestMasterCard(items) {
-  return Array.from(items).findLast((item) => item.getAttribute("data-replica") === "master");
+  return Array.from(items).findLast((item) => item.getAttribute?.("data-replica") === "master");
 }
 
 function bottomInset(feed) {
@@ -580,8 +580,13 @@ export function renderChatFeed(turns, conversationTurnsOrIntents = [], pendingOr
     if (clarification) children.push(clarificationNode(clarification));
   }
   const published = children.filter(Boolean);
+  const previousLatest = latestMasterCard(feed.children);
+  const previousLatestKey = previousLatest?.getAttribute?.("data-turn-key") ?? null;
+  const nextLatest = latestMasterCard(published);
+  const nextLatestKey = nextLatest?.getAttribute?.("data-turn-key") ?? null;
+  const sameLatestReply = previousLatestKey !== null && previousLatestKey === nextLatestKey;
   const replyButton = byId("latest-reply-btn");
-  if (replyButton) replyButton.hidden = !latestMasterCard(published);
+  if (replyButton) replyButton.hidden = !nextLatest;
   if (!published.length && visibleItems.length === 0) {
     feed.replaceChildren(makeNode("p", { className: "chat-empty", text: "МАСТЕР ждёт твоего решения." }));
     return;
@@ -590,6 +595,12 @@ export function renderChatFeed(turns, conversationTurnsOrIntents = [], pendingOr
   if (readingHistory) {
     feed.scrollTop = scrollTop;
     follow.following = false;
+  } else if (!followLatest && sameLatestReply) {
+    // A journal refresh of the SAME reply must not jump a reader who already
+    // reached its final line back to the card's first line. Keep the current
+    // end; only a genuinely new reply may reveal its beginning.
+    feed.scrollTop = atBottom ? feed.scrollHeight : scrollTop;
+    follow.following = atBottom;
   } else {
     follow.following = true;
     revealReplica(feed, published.at(-1));

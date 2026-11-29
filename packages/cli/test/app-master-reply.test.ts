@@ -15,6 +15,7 @@ const browser = vi.hoisted(() => ({
   localIntent: vi.fn(),
   feed: vi.fn(),
   retry: undefined,
+  exitInProgress: false,
 }));
 vi.mock("../public/world-api-client.js", () => ({
   sendCommand: browser.send,
@@ -43,7 +44,7 @@ vi.mock("../public/menu-view.js", () => ({ loadMenu: vi.fn() }));
 vi.mock("../public/new-game-view.js", () => ({ initNewGame: vi.fn() }));
 vi.mock("../public/presence-entry-controller.js", () => ({ startPresenceEntry: vi.fn() }));
 vi.mock("../public/presence-lease.js", () => ({ hasPresenceLease: () => true }));
-vi.mock("../public/presence-exit-controller.js", () => ({ initExitFlow: vi.fn(), requestLeave: vi.fn(), isExitInProgress: () => false }));
+vi.mock("../public/presence-exit-controller.js", () => ({ initExitFlow: vi.fn(), requestLeave: vi.fn(), isExitInProgress: () => browser.exitInProgress }));
 vi.mock("../public/status-view.js", () => ({ renderStatus: vi.fn(), renderJournalStatus: vi.fn() }));
 vi.mock("../public/map-client.js", () => ({ loadObserverMap: async () => null }));
 vi.mock("../public/living-world-shell.js", () => ({ renderLivingWorldMap: vi.fn() }));
@@ -69,6 +70,7 @@ describe("player-side reply publication", () => {
       addEventListener(event, handler) { if (id === "retry-btn" && event === "click") browser.retry = handler; },
     }) });
     browser.localIntent.mockImplementation((input, key) => ({ input, key }));
+    browser.exitInProgress = false;
     browser.journal.mockResolvedValue({ turns: [], conversationTurns: [] });
     browser.receipt.mockResolvedValue({ status: 404, body: null });
     browser.fetchShell.mockResolvedValue({ body: { ok: true, snapshot: {} } });
@@ -167,9 +169,15 @@ describe("player-side reply publication", () => {
       status: 200,
       body: {
         ok: true,
-        conversationTurn: { ...conversationTurn, idempotencyKey: "already-sent" },
-        masterTurn: { ...masterTurn, narration: { status: "not_requested" } },
-        narrationState: "not_requested",
+        receipt: {
+          statusCode: 200,
+          body: {
+            ok: true,
+            conversationTurn: { ...conversationTurn, idempotencyKey: "already-sent" },
+            masterTurn: { ...masterTurn, narration: { status: "not_requested" } },
+            narrationState: "not_requested",
+          },
+        },
       },
     });
     browser.journal.mockResolvedValue({ turns: [], conversationTurns: [] });
@@ -185,6 +193,68 @@ describe("player-side reply publication", () => {
     expect(readPendingCommand("fixture")).toBeNull();
     expect(browser.composer).toHaveBeenLastCalledWith("idle");
     expect(browser.send).not.toHaveBeenCalled();
+  });
+
+  it("settles a saved outcome without a conversation replica instead of waiting for one", async () => {
+    const { rememberPendingCommand, readPendingCommand } = await import("../public/pending-command.js");
+    rememberPendingCommand("fixture", "advance 2", "advance-key");
+    browser.receipt.mockResolvedValue({
+      status: 200,
+      body: {
+        ok: true,
+        receipt: {
+          statusCode: 200,
+          body: { ok: true, state: { worldTime: 9, eventNumber: 80 }, masterTurn: { turnKey: "turn-9", narration: { status: "not_requested" } } },
+        },
+      },
+    });
+    await import("../public/app.js");
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(readPendingCommand("fixture")).toBeNull();
+    expect(browser.hold).not.toHaveBeenCalled();
+    expect(browser.composer).toHaveBeenLastCalledWith("idle");
+    expect(browser.send).not.toHaveBeenCalled();
+  });
+
+  it("clears a saved definitive refusal without turning it into an unknown retry", async () => {
+    const { rememberPendingCommand, readPendingCommand } = await import("../public/pending-command.js");
+    rememberPendingCommand("fixture", "плохой ход", "refused-key");
+    browser.receipt.mockResolvedValue({
+      status: 200,
+      body: {
+        ok: true,
+        receipt: {
+          statusCode: 400,
+          body: { ok: false, error: { code: "invalid_request", message: "Сохранённый отказ" } },
+        },
+      },
+    });
+    await import("../public/app.js");
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(readPendingCommand("fixture")).toBeNull();
+    expect(browser.composer).toHaveBeenLastCalledWith("idle");
+    expect(browser.status).toHaveBeenLastCalledWith("error", "Сохранённый отказ");
+    expect(browser.send).not.toHaveBeenCalled();
+  });
+
+  it("finishes receipt recovery while the exit flow is open, so Stay cannot leave input locked", async () => {
+    const { rememberPendingCommand, readPendingCommand } = await import("../public/pending-command.js");
+    rememberPendingCommand("fixture", "Осматриваю двор", "exit-key");
+    let release;
+    browser.receipt.mockReturnValue(new Promise((resolve) => { release = resolve; }));
+    await import("../public/app.js");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(browser.composer).toHaveBeenLastCalledWith("submitting");
+    browser.exitInProgress = true;
+    release({
+      status: 200,
+      body: { ok: true, receipt: { statusCode: 200, body: { ok: true, state: { worldTime: 9 }, masterTurn: { turnKey: "exit-turn", narration: { status: "not_requested" } } } } },
+    });
+    await vi.advanceTimersByTimeAsync(200);
+    expect(readPendingCommand("fixture")).toBeNull();
+    expect(browser.composer).toHaveBeenLastCalledWith("idle");
   });
 
   it("allows only explicit same-key retry after bounded uncertainty and holds the key on a 5xx", async () => {

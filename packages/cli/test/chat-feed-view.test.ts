@@ -115,6 +115,26 @@ describe("Chronicle Feed (ADR-0024) — chat core", () => {
     expect(feed.scrollTop).toBe(1506);
   });
 
+  it("does not jump the same long reply back to its head when the reader reached its end", async () => {
+    const { renderChatFeed, clearLocalIntents } = await import("../public/chat-feed-view.js");
+    clearLocalIntents();
+    const feed = doc.feed;
+    Object.assign(feed, { clientHeight: 140, clientTop: 1, scrollHeight: 2042, scrollTop: 1318 });
+    feed.getBoundingClientRect = () => ({ top: 325 });
+    const original = doc.createElement;
+    doc.createElement = (tag) => {
+      const node = original(tag);
+      if (tag === "article") node.getBoundingClientRect = () => ({ top: 1832 - feed.scrollTop, height: 372 });
+      return node;
+    };
+    const long = { ...turn(1, "Длинный ответ."), turnKey: "same-reply" };
+    renderChatFeed([long], [], [], null, null, { followLatest: true });
+    expect(feed.scrollTop).toBe(1506);
+    feed.scrollTop = feed.scrollHeight;
+    renderChatFeed([long]);
+    expect(feed.scrollTop).toBe(2042);
+  });
+
   it("exposes typed player and master replicas, never labelling an unknown outcome as ready", async () => {
     const { renderChatFeed, clearLocalIntents } = await import("../public/chat-feed-view.js");
     clearLocalIntents();
