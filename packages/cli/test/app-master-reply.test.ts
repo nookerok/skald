@@ -11,6 +11,7 @@ const browser = vi.hoisted(() => ({
   composer: vi.fn(),
   hold: vi.fn(),
   release: vi.fn(),
+  receipt: vi.fn(),
   localIntent: vi.fn(),
   feed: vi.fn(),
   retry: undefined,
@@ -22,6 +23,7 @@ vi.mock("../public/world-api-client.js", () => ({
   setCurrentWorld: () => {},
   createRequestKey: () => "same-key",
   submitOfflineEnvelope: vi.fn(),
+  fetchCommandReceipt: browser.receipt,
 }));
 vi.mock("../public/offline-queue.js", () => ({
   readQueue: () => [], enqueueOfflineIntent: vi.fn(), removeProcessed: vi.fn(),
@@ -68,6 +70,7 @@ describe("player-side reply publication", () => {
     }) });
     browser.localIntent.mockImplementation((input, key) => ({ input, key }));
     browser.journal.mockResolvedValue({ turns: [], conversationTurns: [] });
+    browser.receipt.mockResolvedValue({ status: 404, body: null });
     browser.fetchShell.mockResolvedValue({ body: { ok: true, snapshot: {} } });
     browser.send.mockResolvedValue({ status: 200, body: { ok: true, masterTurn, conversationTurn } });
   });
@@ -154,6 +157,33 @@ describe("player-side reply publication", () => {
     await vi.advanceTimersByTimeAsync(4000);
     expect(browser.composer).toHaveBeenLastCalledWith("idle");
     expect(browser.status).toHaveBeenLastCalledWith("ready", "Готов");
+    expect(browser.send).not.toHaveBeenCalled();
+  });
+
+  it("resolves a committed turn from the world-scoped receipt when the journal page lacks it", async () => {
+    const { rememberPendingCommand, readPendingCommand } = await import("../public/pending-command.js");
+    rememberPendingCommand("fixture", "Осматриваю двор", "already-sent");
+    browser.receipt.mockResolvedValue({
+      status: 200,
+      body: {
+        ok: true,
+        conversationTurn: { ...conversationTurn, idempotencyKey: "already-sent" },
+        masterTurn: { ...masterTurn, narration: { status: "not_requested" } },
+        narrationState: "not_requested",
+      },
+    });
+    browser.journal.mockResolvedValue({ turns: [], conversationTurns: [] });
+    await import("../public/app.js");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(browser.receipt).toHaveBeenCalledWith("fixture", "already-sent");
+    expect(browser.localIntent).toHaveBeenCalledWith("Осматриваю двор", "already-sent");
+    await vi.advanceTimersByTimeAsync(200);
+    expect(browser.hold).toHaveBeenCalledWith(
+      expect.objectContaining({ idempotencyKey: "already-sent" }),
+      expect.objectContaining({ narration: { status: "not_requested" } }),
+    );
+    expect(readPendingCommand("fixture")).toBeNull();
+    expect(browser.composer).toHaveBeenLastCalledWith("idle");
     expect(browser.send).not.toHaveBeenCalled();
   });
 

@@ -1780,19 +1780,57 @@ export function handleWorldJournal(runtime: WorldRuntime, url: URL): JsonRespons
     if (!beforeP.ok) return error("invalid_request", "conversationBefore must be a positive integer", 400);
     conversationBefore = beforeP.value;
   }
-  const conversationRows = runtime.store.listConversationTurns(runtime.worldId, {
-    limit: conversationLimitP.value,
+  const conversationRowsPlus = runtime.store.listRecentConversationTurns(runtime.worldId, {
+    limit: conversationLimitP.value + 1,
     ...(conversationBefore !== undefined ? { beforeTurnSeq: conversationBefore } : {}),
   });
+  const conversationHasMore = conversationRowsPlus.length > conversationLimitP.value;
+  const conversationRows = conversationHasMore
+    ? conversationRowsPlus.slice(conversationRowsPlus.length - conversationLimitP.value)
+    : conversationRowsPlus;
   const conversationTurns = conversationRows.map((row) => {
     const dto = toConversationTurnDTO(row);
     const narration = readSideNarration(dto);
     return narration ? { ...dto, narrationState: narration.state } : dto;
   });
-  const conversationHasMore = conversationRows.length === conversationLimitP.value;
   const conversationNextBefore = conversationHasMore ? conversationRows[0]?.turnSeq ?? null : null;
 
   return json({ ok: true, turns: toPlayerFacingJournalTurns(turns), conversationTurns, conversationNextBefore, conversationHasMore, threads: toPlayerFacingThreads(journal.threads), worldTime: journal.worldTime, nextBefore, nextBeforeTurn, hasMore, ...(opening ? { opening } : {}) });
+}
+
+/**
+ * Exact accepted-command receipt by idempotency key, independent of the
+ * dialogue page window. The journal is a bounded read model; a command may be
+ * committed while its turn falls outside the current page. Recovery must ask
+ * for that key directly in this world instead of waiting for a journal row.
+ */
+export function handleWorldCommandReceipt(runtime: WorldRuntime, url: URL): JsonResponse {
+  const key = url.searchParams.get("key") ?? "";
+  if (key.length < 1 || key.length > 128) return error("invalid_request", "key must be 1-128 chars", 400);
+  const turn = runtime.store.getConversationTurn(runtime.worldId, key);
+  if (!turn) return error("receipt_not_found", "command receipt not found", 404);
+  const narration = runtime.store.getTurnNarrations(runtime.worldId)
+    .get(narrationKey(turn.worldTimeAfter, turn.correlationId));
+  const narrationState = resolveNarrationState(
+    { hasNonFallback: Boolean(narration && !narration.usedFallback) },
+    runtime.narration.statusOf(turn.worldTimeAfter, turn.correlationId),
+  );
+  const masterTurn = buildMasterTurn({
+    worldId: runtime.worldId,
+    idempotencyKey: key,
+    kind: masterTurnKindOf(turn.responseKind),
+    worldTimeBefore: turn.worldTimeBefore,
+    worldTimeAfter: turn.worldTimeAfter,
+    deterministicText: turn.responseText,
+    narrationPending: narrationState === "pending",
+  });
+  return json({
+    ok: true,
+    conversationTurn: toConversationTurnDTO(turn),
+    masterTurn,
+    narrationState,
+    ...(narrationState === "ready" && narration ? { narrationText: narration.text } : {}),
+  });
 }
 
 export function handleWorldDiscoveries(runtime: WorldRuntime): JsonResponse {

@@ -89,7 +89,7 @@ export interface MultiWorldStore {
    * Unlike listConversationTurns with limit (which returns the oldest rows),
    * this selects the newest rows first and re-orders them ASC for the caller.
    */
-  listRecentConversationTurns(worldId: WorldId, opts?: { limit?: number }): ConversationTurnRecord[];
+  listRecentConversationTurns(worldId: WorldId, opts?: { limit?: number; beforeTurnSeq?: number }): ConversationTurnRecord[];
   close(): void;
 }
 
@@ -915,16 +915,19 @@ export function createMultiWorldStore(dbPath: string): MultiWorldStore {
       return rows.map(mapConversationTurn);
     },
 
-    listRecentConversationTurns(worldId: WorldId, opts?: { limit?: number }): ConversationTurnRecord[] {
-      if (opts?.limit === undefined) {
-        const rows = db.prepare(
-          `SELECT ${CONVERSATION_COLUMNS} FROM conversation_turns WHERE world_id = ? ORDER BY turn_seq ASC`,
-        ).all(worldId) as Record<string, unknown>[];
-        return rows.map(mapConversationTurn);
+    listRecentConversationTurns(worldId: WorldId, opts?: { limit?: number; beforeTurnSeq?: number }): ConversationTurnRecord[] {
+      let inner = `SELECT ${CONVERSATION_COLUMNS} FROM conversation_turns WHERE world_id = ?`;
+      const params: unknown[] = [worldId];
+      if (opts?.beforeTurnSeq !== undefined) {
+        inner += " AND turn_seq < ?";
+        params.push(opts.beforeTurnSeq);
       }
-      const rows = db.prepare(
-        `SELECT ${CONVERSATION_COLUMNS} FROM (SELECT ${CONVERSATION_COLUMNS} FROM conversation_turns WHERE world_id = ? ORDER BY turn_seq DESC LIMIT ?) ORDER BY turn_seq ASC`,
-      ).all(worldId, opts.limit) as Record<string, unknown>[];
+      inner += " ORDER BY turn_seq DESC";
+      if (opts?.limit !== undefined) {
+        inner += " LIMIT ?";
+        params.push(opts.limit);
+      }
+      const rows = db.prepare(`SELECT * FROM (${inner}) ORDER BY turn_seq ASC`).all(...params) as Record<string, unknown>[];
       return rows.map(mapConversationTurn);
     },
 

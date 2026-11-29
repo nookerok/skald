@@ -15,6 +15,7 @@ const localInquiries = [];
 const confirmedPairs = [];
 const finalizedFallbacks = new Set();
 const MAX_CONFIRMED_PAIRS = 20;
+const feedFollowState = new WeakMap();
 
 /** Remember the player's typed intention for this session. Returns the entry. */
 export function addLocalInquiry(question, answer) {
@@ -73,7 +74,9 @@ export function clearLocalIntents() {
   confirmedPairs.length = 0;
   finalizedFallbacks.clear();
   // A different save must not inherit the old transcript or its scroll.
-  byId("chat-feed")?.replaceChildren();
+  const feed = byId("chat-feed");
+  if (feed) feedFollowState.delete(feed);
+  feed?.replaceChildren();
   const button = byId("latest-reply-btn");
   if (button) button.hidden = true;
 }
@@ -367,6 +370,36 @@ function latestMasterCard(items) {
   return Array.from(items).findLast((item) => item.getAttribute("data-replica") === "master");
 }
 
+function bottomInset(feed) {
+  try {
+    const style = globalThis.getComputedStyle?.(feed);
+    const value = Number.parseFloat(style?.paddingBottom ?? "0");
+    return Number.isFinite(value) ? Math.max(0, value) : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function isAtBottom(feed) {
+  if (feed.clientHeight <= 0) return true;
+  return feed.scrollHeight - feed.clientHeight - feed.scrollTop <= bottomInset(feed) + 2;
+}
+
+/**
+ * Track whether the reader is following the newest turn. Scroll position alone
+ * cannot distinguish the feed's bottom padding from a deliberate scroll up.
+ * The last programmatic position is remembered so a later manual move is
+ * detectable even when a scroll event was not observed.
+ */
+function followState(feed) {
+  let state = feedFollowState.get(feed);
+  if (!state) {
+    state = { following: isAtBottom(feed), lastScrollTop: feed.scrollTop };
+    feedFollowState.set(feed, state);
+  }
+  return state;
+}
+
 // A long answer must open on its first line, not on the last paragraph.
 // Scroll this feed only; the document and composer keep their position.
 function revealReplica(feed, replica) {
@@ -386,17 +419,24 @@ export function revealLatestMasterReply() {
   const feed = byId("chat-feed");
   const latest = feed && latestMasterCard(feed.children);
   if (!latest) return;
+  const state = followState(feed);
+  state.following = true;
   feed.focus?.({ preventScroll: true });
   revealReplica(feed, latest);
+  state.lastScrollTop = feed.scrollTop;
 }
 
 export function renderChatFeed(turns, conversationTurnsOrIntents = [], pendingOrSnapshot = null, _snapshotArg = null, openingArg = null, { followLatest = false } = {}) {
   const feed = byId("chat-feed");
   if (!feed) return;
   const scrollTop = feed.scrollTop;
-  // Stay with new replies only if the reader was at the end. A journal
-  // refresh (including narration finishing) must not interrupt reading above.
-  const readingHistory = !followLatest && feed.clientHeight > 0 && feed.scrollHeight - feed.clientHeight - scrollTop > 2;
+  const follow = followState(feed);
+  // A manual scroll since the last render overrides the previous follow mode.
+  if (Math.abs(scrollTop - follow.lastScrollTop) > 1) follow.following = isAtBottom(feed);
+  // Stay with new replies only if the reader is following the current turn.
+  // Bottom padding is part of scrollHeight, not evidence of reading history.
+  const atBottom = isAtBottom(feed);
+  const readingHistory = !followLatest && !follow.following && !atBottom && feed.clientHeight > 0;
   // The four-argument form is the durable renderer contract. Keep the old
   // three-argument form for existing callers/tests while the browser hydrates.
   const newContract = arguments.length >= 4 || (Array.isArray(conversationTurnsOrIntents) && conversationTurnsOrIntents.some(isConversationTurn));
@@ -547,6 +587,12 @@ export function renderChatFeed(turns, conversationTurnsOrIntents = [], pendingOr
     return;
   }
   feed.replaceChildren(...published);
-  if (readingHistory) feed.scrollTop = scrollTop;
-  else revealReplica(feed, published.at(-1));
+  if (readingHistory) {
+    feed.scrollTop = scrollTop;
+    follow.following = false;
+  } else {
+    follow.following = true;
+    revealReplica(feed, published.at(-1));
+  }
+  follow.lastScrollTop = feed.scrollTop;
 }

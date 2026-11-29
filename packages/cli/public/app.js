@@ -1,4 +1,4 @@
-import { sendCommand, fetchState, fetchGameShell, setCurrentWorld, createRequestKey, submitOfflineEnvelope } from "./world-api-client.js";
+import { sendCommand, fetchState, fetchGameShell, setCurrentWorld, createRequestKey, submitOfflineEnvelope, fetchCommandReceipt } from "./world-api-client.js";
 import { readQueue, removeProcessed } from "./offline-queue.js";
 import { forgetPendingCommand, PENDING_RECEIPT_GRACE_MS, readPendingCommand, rememberPendingCommand } from "./pending-command.js";
 import { renderGameShell, renderChatFeed, renderShellConnection, setShellBusy, setShellLoading, showShellError, clearShellError, initShellView, openShellOverlay, addLocalIntent, removeLocalIntent, bindIntentWorldTime, setIntentStatus, addClarification, clearLocalIntents, upsertConfirmedPair, settleMasterReply } from "./game-shell-view.js";
@@ -111,12 +111,37 @@ async function recoverPendingCommand(ticket, isCurrent) {
   const ownsRecovery = () => isCurrent() && recoveringCommand === ticket && !isExitInProgress();
   const deadline = envelope.startedAt + PENDING_RECEIPT_GRACE_MS;
   while (ownsRecovery()) {
+    // The journal is a bounded page, not the authoritative acceptance lookup.
+    // Ask for this exact command key in this exact world first.
+    const receipt = await fetchCommandReceipt(worldId, envelope.idempotencyKey);
+    if (!ownsRecovery()) return;
+    if (receipt.status === 200 && receipt.body?.ok
+      && receipt.body.conversationTurn && receipt.body.masterTurn) {
+      forgetPendingCommand(worldId, envelope.idempotencyKey);
+      removeLocalIntent(intent);
+      upsertConfirmedPair(receipt.body.conversationTurn, receipt.body.masterTurn);
+      renderChatFeed(latestJournal);
+      // The initial snapshot may have preceded the commit observed in the
+      // receipt. Reconcile the current save before enabling another send.
+      await refreshShell();
+      if (!ownsRecovery()) return;
+      await refreshJournal();
+      if (!ownsRecovery()) return;
+      const commandTarget = pendingCommandNarration(receipt.body);
+      const armsNarration = resumeNarration(commandTarget);
+      recoveringCommand = null;
+      if (!armsNarration) {
+        setComposerState(COMPOSER.IDLE);
+        renderShellConnection("ready", "Готов");
+      }
+      return;
+    }
+    // Compatibility fallback for a server whose receipt endpoint is not
+    // available yet; the exact key must still match this world's journal.
     if (latestJournal?.conversationTurns?.some((turn) => turn.idempotencyKey === envelope.idempotencyKey)) {
       forgetPendingCommand(worldId, envelope.idempotencyKey);
       removeLocalIntent(intent);
       renderChatFeed(latestJournal);
-      // The initial snapshot may have preceded the commit observed in the
-      // journal. Reconcile the current save before enabling another send.
       await refreshShell();
       if (!ownsRecovery()) return;
       recoveringCommand = null;

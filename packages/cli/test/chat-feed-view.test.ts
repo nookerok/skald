@@ -77,6 +77,20 @@ describe("Chronicle Feed (ADR-0024) — chat core", () => {
     expect(feed.children).toHaveLength(0);
   });
 
+  it("follows a pending → ready reply when only the feed's bottom padding remains", async () => {
+    const { renderChatFeed, clearLocalIntents } = await import("../public/chat-feed-view.js");
+    clearLocalIntents();
+    const feed = doc.feed;
+    Object.assign(feed, { clientHeight: 140, scrollHeight: 500, scrollTop: 326 });
+    // 500 - 140 - 326 = 34px: the feed's bottom padding, not reading history.
+    vi.stubGlobal("getComputedStyle", () => ({ paddingBottom: "34px" }));
+    renderChatFeed([], [], [{ text: "Смотрю", worldTime: 1, status: "submitting" }], null);
+    expect(feed.scrollTop).toBe(500);
+    feed.scrollTop = 326;
+    renderChatFeed([turn(1, "Готовый ответ.")]);
+    expect(feed.scrollTop).toBe(500);
+  });
+
   it("follows the beginning of a tall new reply without scrolling the page or hiding its tail", async () => {
     const { renderChatFeed, revealLatestMasterReply, clearLocalIntents } = await import("../public/chat-feed-view.js");
     clearLocalIntents();

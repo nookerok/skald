@@ -101,6 +101,20 @@ export async function sendCommand(input, overrideKey) {
   }
 }
 
+export async function fetchCommandReceipt(worldId, idempotencyKey) {
+  if (!worldId || !idempotencyKey) return { status: 0, body: null };
+  try {
+    const res = await fetch(
+      `/api/worlds/${encodeURIComponent(worldId)}/command-receipt?key=${encodeURIComponent(idempotencyKey)}`,
+      { signal: AbortSignal.timeout(5000) },
+    );
+    const body = await res.json().catch(() => null);
+    return { status: res.status, body };
+  } catch {
+    return { status: 0, body: null };
+  }
+}
+
 export async function submitOfflineEnvelope(worldId, envelope) {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 15000);

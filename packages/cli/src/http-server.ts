@@ -23,6 +23,7 @@ import {
   handleWorldWait,
   handleOfflineCommand,
   handleWorldJournal,
+  handleWorldCommandReceipt,
   handleWorldDiscoveries,
   handleWorldGuidance,
   handleWorldNarrative,
@@ -460,6 +461,7 @@ export async function startServer(options?: {
         if (method === "GET") {
           if (sub === "/state" || sub === "") { const r = handleWorldState(runtime); handle(r.statusCode, JSON.parse(r.body)); return; }
           if (sub === "/journal") { const r = handleWorldJournal(runtime, url); handle(r.statusCode, JSON.parse(r.body)); return; }
+          if (sub === "/command-receipt") { const r = handleWorldCommandReceipt(runtime, url); handle(r.statusCode, JSON.parse(r.body)); return; }
           if (sub === "/discoveries") { const r = handleWorldDiscoveries(runtime); handle(r.statusCode, JSON.parse(r.body)); return; }
           if (sub === "/guidance") { const r = handleWorldGuidance(runtime); handle(r.statusCode, JSON.parse(r.body)); return; }
           if (sub === "/narrative") { const r = handleWorldNarrative(runtime); handle(r.statusCode, JSON.parse(r.body)); return; }
@@ -519,7 +521,7 @@ export async function startServer(options?: {
         }
 
         // Known sub-path but wrong method → 405
-        const knownGetSubs = ["/state", "", "/journal", "/discoveries", "/guidance", "/beliefs", "/narrative", "/narrative-llm", "/events", "/game-shell", "/observer-session", "/presence", "/map", "/observer-threads"];
+        const knownGetSubs = ["/state", "", "/journal", "/command-receipt", "/discoveries", "/guidance", "/beliefs", "/narrative", "/narrative-llm", "/events", "/game-shell", "/observer-session", "/presence", "/map", "/observer-threads"];
         const knownPostSubs = ["/command", "/wait", "/presence/acknowledge", "/offline-command"];
         if (knownGetSubs.includes(sub) && method !== "GET") { errHandle(405, "method_not_allowed", `method ${method} not allowed`); return; }
         if (knownPostSubs.includes(sub) && method !== "POST") { errHandle(405, "method_not_allowed", `method ${method} not allowed`); return; }
