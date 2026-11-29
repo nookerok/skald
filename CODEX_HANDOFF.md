@@ -1,3 +1,43 @@
+# Receipt lookup and current-reply scrolling fix (2026-11-29, deployed)
+
+- Candidate `7890fec` fixes the two reviewed P1s:
+  - The feed now tracks whether the reader is following the current turn. It
+    treats the computed bottom inset as part of the end position instead of
+    mistaking bottom padding for a manual scroll-up, and keeps following across
+    pending-to-ready and programmatic reveals. A tall reply opens on its heading
+    while remaining scrollable.
+  - The journal returns the newest conversation page and pages backward with a
+    non-empty cursor. A new world-scoped
+    `GET /api/worlds/:worldId/command-receipt?key=...` resolves a committed turn
+    by exact idempotency key, independent of the dialogue page. Reload recovery
+    asks for that receipt first, never auto-POSTs, and only falls back to the
+    journal for compatibility.
+- Regression coverage: pending-to-ready with 34px bottom padding; 501 stored
+  replies with newest-page/cursor assertions; receipt lookup for a turn outside
+  the visible page; client recovery from receipt while the journal omits the
+  key. Focused suite: 58 passed. Full gate: `npm run validate` PASS, 271 files,
+  3515 passed / 1 skipped.
+- Published fast-forward `61b22e4..7890fec` and deployed with the installed
+  `/usr/local/bin/update-orange-pi.sh` as `nooker`. Previous commit
+  `a2a15f64b9b50ccc37c04f139aaa196a84a24d10`; backup
+  `/home/nooker/skald-data/backups/backup-a2a15f64b9b50ccc37c04f139aaa196a84a24d10-pre-update-20261129-170606.sqlite`
+  (`integrity_check = ok`, SHA-256
+  `cc8812f73b3a4199926ac96a4cf6bf8a4f38b846b1ab284d44f176b521eb6873`).
+  Pi is clean at `7890fec`, Node `v22.23.1`, service and all three timers
+  active, health 200, live intent/narration contract passed. Deploy receipt
+  SHA-256 `2884081e3fc4ea7910413764c4140bc3b328ccc9e54683881fcee751ce9be71d`.
+- Post-deploy real-Chromium check on scratch
+  `world-ca22adfa-6a68-4eb8-8a29-199a58822162`: pending player/status visible,
+  composer locked, no draft; reload resumed the wait with **one** command POST;
+  after recovery `worldTime 1`, `eventNumber 89`, one new master card, heading
+  and card fully visible, composer unlocked; `command-receipt` returned HTTP 200
+  for the exact key; console only `/favicon.ico` 404. Evidence:
+  `C:\Temp\opencode\skald-qa\postdeploy-7890fec-scroll.json` and
+  `postdeploy-7890fec-ready.png`. Scratch soft-archived.
+- The fixed NTFS runner was not rerun for this patch; its in-app browser still
+  needs reconnection. The fallback is separate from an official runner receipt.
+  Canonical `world-55d8ac90...` remained read-only.
+
 # Pending receipt recovery and mobile dialogue evidence (2026-11-29, deployed)
 
 - Candidate `a2a15f6` adds tab/save-scoped recovery of an already submitted turn:
