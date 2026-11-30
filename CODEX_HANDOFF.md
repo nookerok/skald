@@ -45,7 +45,9 @@
   `.md`, desktop `a402307-desktop-1000x700.jpg`, mobile
   `a402307-mobile-390x844.jpg`. Ready-narration visual is **BLOCKED** by the
   provider 503; the receipt filter itself is covered by tests. Human acceptance
-  is **NOT RUN**.
+  is **NOT RUN**. The scratch world was archived after QA, restoring
+  `/api/continue` to the player world `world-6b666e40-7674-4325-9665-c8a5d794f404`
+  (scoped state 200).
 
 # Command receipt filtering and scroll stability (2026-11-29, previous candidate e0b0e60, deploy BLOCKED)
 
