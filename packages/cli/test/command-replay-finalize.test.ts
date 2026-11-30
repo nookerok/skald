@@ -15,7 +15,7 @@ import { buildBootstrapEvents } from "@skald/world";
 import type { DomainEvent } from "@skald/event-bus";
 import { createMultiWorldStore } from "../src/persistence/sqlite-store.js";
 import { WorldRuntimeManager } from "../src/runtime/world-runtime-manager.js";
-import { handleWorldCommand } from "../src/http/world-handlers.js";
+import { handleWorldCommand, handleWorldCommandReceipt, handleWorldWait } from "../src/http/world-handlers.js";
 import type { WorldRuntime } from "../src/runtime/world-runtime-manager.js";
 
 function campEvent(type: string, eventId: string, payload: unknown): DomainEvent {
@@ -96,6 +96,73 @@ describe("replay finalize contract", () => {
       const conflict = await handleWorldCommand(runtime, { input: "Другой текст.", idempotencyKey: "rk-fault" });
       expect(conflict.statusCode).toBe(409);
       expect(store.listConversationTurns(worldId)).toHaveLength(1);
+    } finally {
+      store.close();
+    }
+  });
+
+  it("recovers committed advance and wait without a dialogue replica", async () => {
+    const dbPath = join(mkdtempSync(join(tmpdir(), "skald-replay-ticks-")), "events.sqlite");
+    const store = createMultiWorldStore(dbPath);
+    try {
+      const worldId = "replay-ticks";
+      store.createWorld({
+        worldId,
+        idempotencyKey: `create-${worldId}`,
+        requestHash: `hash-${worldId}`,
+        saveLabel: "Replay ticks",
+        characterName: "Tester",
+        characterPresetId: "wanderer",
+        worldTemplateId: "old_tower",
+        characterWound: "none",
+        characterPromise: "observe",
+        characterPrinciple: "care",
+        characterProfileVersion: 1,
+        bootstrapEvents: [...buildBootstrapEvents("old_tower"), campEvent("PlayerSpawned", "boot-player-2", { x: 1, y: 1 })],
+      });
+      const manager = new WorldRuntimeManager(store, null, (() => {}) as never);
+      const runtime: WorldRuntime = await manager.get(worldId);
+      const save = vi.spyOn(store, "saveCommandReplay");
+
+      // advance: the tick commit is durable, the envelope write is not.
+      save.mockImplementationOnce(() => { throw new Error("disk fault after advance"); });
+      const advance = await handleWorldCommand(runtime, { input: "advance 2", idempotencyKey: "rk-advance" });
+      expect(advance.statusCode).toBe(500);
+      expect(store.getCommandReplay(worldId, "rk-advance")).toBeNull();
+      expect(store.getConversationTurn(worldId, "rk-advance")).toBeNull();
+      const timeAfterAdvance = runtime.projection.getSnapshot().time;
+      const eventsAfterAdvance = runtime.bus.query().length;
+
+      const advanceRetry = await handleWorldCommand(runtime, { input: "advance 2", idempotencyKey: "rk-advance" });
+      expect(advanceRetry.statusCode).toBe(200);
+      const advanceBody = JSON.parse(advanceRetry.body);
+      expect(advanceBody).toMatchObject({ ok: true, replayed: true, recovered: true });
+      expect(advanceBody.state.worldTime).toBe(timeAfterAdvance);
+      expect(advanceBody.conversationTurn).toBeUndefined();
+      expect(runtime.projection.getSnapshot().time).toBe(timeAfterAdvance);
+      expect(runtime.bus.query()).toHaveLength(eventsAfterAdvance);
+
+      // wait: the receipt endpoint must recover even before the POST retry.
+      save.mockImplementationOnce(() => { throw new Error("disk fault after wait"); });
+      const wait = await handleWorldWait(runtime, { count: 2, idempotencyKey: "rk-wait" });
+      expect(wait.statusCode).toBe(500);
+      expect(store.getConversationTurn(worldId, "rk-wait")).toBeNull();
+      const timeAfterWait = runtime.projection.getSnapshot().time;
+      const eventsAfterWait = runtime.bus.query().length;
+
+      const receipt = handleWorldCommandReceipt(runtime, new URL(`http://127.0.0.1/api/worlds/${worldId}/command-receipt?key=rk-wait`));
+      expect(receipt.statusCode).toBe(200);
+      const receiptBody = JSON.parse(receipt.body);
+      expect(receiptBody.receipt.statusCode).toBe(200);
+      expect(receiptBody.receipt.body).toMatchObject({ ok: true, recovered: true });
+      expect(receiptBody.receipt.body.state.worldTime).toBe(timeAfterWait);
+
+      const waitRetry = await handleWorldWait(runtime, { count: 2, idempotencyKey: "rk-wait" });
+      expect(waitRetry.statusCode).toBe(200);
+      expect(JSON.parse(waitRetry.body)).toMatchObject({ ok: true, replayed: true, recovered: true });
+      expect(runtime.projection.getSnapshot().time).toBe(timeAfterWait);
+      expect(runtime.bus.query()).toHaveLength(eventsAfterWait);
+      expect(runtime.narration.pendingCount()).toBe(0);
     } finally {
       store.close();
     }

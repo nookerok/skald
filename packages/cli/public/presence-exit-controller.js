@@ -201,9 +201,14 @@ export function retryExit() {
 /** Cancels the exit and stays in the world; the pending request is void. */
 export function stayInWorld() {
   if (state.phase === EXIT_PHASE.IDLE || state.phase === EXIT_PHASE.LEAVE_READY) return;
-  clearExitPending(state.worldId);
+  const worldId = state.worldId;
+  clearExitPending(worldId);
   state = transitionExitState(state, EXIT_ACTION.STAY);
   hideOverlay();
+  // Narration polling pauses while the exit overlay owns the session. Resume
+  // it only after the overlay is gone, so a settled reply cannot leave the
+  // composer locked when the player chooses to stay.
+  window.dispatchEvent(new CustomEvent("skald:exit-stay", { detail: { worldId } }));
 }
 
 export function initExitFlow({ onWaitForPendingCommand } = {}) {

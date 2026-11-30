@@ -93,6 +93,21 @@ function stopNarrationRefresh() {
   settledNarrationHandles.clear();
 }
 
+/**
+ * The exit overlay pauses narration polling and journal refresh. Choosing
+ * «Остаться» must resume the same settlement instead of leaving the composer
+ * in `waiting_for_narration` with no live poll.
+ */
+async function resumeAfterExitStay() {
+  if (!currentWorldId || isExitInProgress()) return;
+  await refreshJournal();
+  if (!currentWorldId || isExitInProgress()) return;
+  if (resumeNarration()) return;
+  if (recoveringCommand || state.command === CMD.PENDING) return;
+  setComposerState(COMPOSER.IDLE);
+  renderShellConnection("ready", "Готов");
+}
+
 function resumeNarration(commandTarget = null) {
   const journalTurns = [...(latestJournal?.turns || []), ...(latestJournal?.conversationTurns || [])];
   if (commandTarget && !settledNarrationHandles.has(commandTarget.targetNarrationHandle)
@@ -597,6 +612,7 @@ function bindGlobal() {
     interactionReady = false;
     window.location.hash = "#/menu";
   });
+  window.addEventListener("skald:exit-stay", () => { void resumeAfterExitStay(); });
   window.addEventListener("skald:return-to-world", (event) => {
     const worldId = event.detail?.worldId;
     if (worldId) window.location.hash = "#/world/" + worldId + "/return";

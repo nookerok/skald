@@ -33,6 +33,16 @@ export interface MultiWorldStore {
   loadEvents(worldId: WorldId): DomainEvent[];
   loadProcessedKeys(worldId: WorldId): Set<string>;
   hasProcessedKey(worldId: WorldId, key: string): boolean;
+  /**
+   * Durable command identity for lost-envelope recovery. Tick-only commands
+   * (`wait`/`advance`) have no conversation turn, so their correlation id is
+   * the only committed marker that bounds the events they produced. The next
+   * inserted request bounds them from above when a later command already ran.
+   */
+  getProcessedRequest(
+    worldId: WorldId,
+    key: string,
+  ): { requestKind: string; correlationId: string; nextCorrelationId: string | null } | null;
   commitBatch(worldId: WorldId, events: readonly DomainEvent[], options?: CommitOptions): void;
   listWorlds(): WorldRecord[];
   getWorldRecord(worldId: WorldId): WorldRecord | null;
@@ -308,6 +318,12 @@ export function createMultiWorldStore(dbPath: string): MultiWorldStore {
   const loadEvents = db.prepare("SELECT * FROM events WHERE world_id = ? ORDER BY seq ASC");
   const loadKeys = db.prepare("SELECT idempotency_key FROM processed_requests WHERE world_id = ?");
   const checkKey = db.prepare("SELECT 1 FROM processed_requests WHERE world_id = ? AND idempotency_key = ?");
+  const getProcessedRequestRow = db.prepare(
+    "SELECT rowid AS row_id, request_kind, correlation_id FROM processed_requests WHERE world_id = ? AND idempotency_key = ?",
+  );
+  const getNextProcessedRequestRow = db.prepare(
+    "SELECT correlation_id FROM processed_requests WHERE world_id = ? AND rowid > ? ORDER BY rowid ASC LIMIT 1",
+  );
   const insertEvent = db.prepare(
     "INSERT INTO events (world_id, event_id, type, schema_version, payload_json, timestamp, causation_id, correlation_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
   );
@@ -486,6 +502,19 @@ export function createMultiWorldStore(dbPath: string): MultiWorldStore {
     hasProcessedKey(worldId: WorldId, key: string): boolean {
       const row = checkKey.get(worldId, key) as { 1: number } | undefined;
       return !!row;
+    },
+
+    getProcessedRequest(worldId: WorldId, key: string) {
+      const row = getProcessedRequestRow.get(worldId, key) as
+        | { row_id: number; request_kind: string; correlation_id: string }
+        | undefined;
+      if (!row) return null;
+      const next = getNextProcessedRequestRow.get(worldId, row.row_id) as { correlation_id: string } | undefined;
+      return {
+        requestKind: row.request_kind,
+        correlationId: row.correlation_id,
+        nextCorrelationId: next?.correlation_id ?? null,
+      };
     },
 
     commitBatch(worldId: WorldId, events: readonly DomainEvent[], options?: CommitOptions): void {

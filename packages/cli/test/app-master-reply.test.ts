@@ -53,13 +53,18 @@ const pending = { worldTime: 8, narrationHandle: "reply-handle", narrationState:
 const ready = { ...pending, narrationState: "ready" };
 const conversationTurn = { worldTimeAfter: 8, narrationHandle: pending.narrationHandle };
 const masterTurn = { worldTimeAfter: 8, narration: { status: "pending" } };
+const windowListeners = new Map();
 
 describe("player-side reply publication", () => {
   beforeEach(() => {
     vi.resetModules();
     vi.resetAllMocks();
     vi.useFakeTimers();
-    vi.stubGlobal("window", { addEventListener: vi.fn(), location: { hash: "#/world/fixture" } });
+    windowListeners.clear();
+    vi.stubGlobal("window", {
+      addEventListener: vi.fn((event, handler) => { windowListeners.set(event, handler); }),
+      location: { hash: "#/world/fixture" },
+    });
     const entries = new Map();
     vi.stubGlobal("sessionStorage", {
       getItem: (key) => entries.get(key) ?? null,
@@ -255,6 +260,24 @@ describe("player-side reply publication", () => {
     await vi.advanceTimersByTimeAsync(200);
     expect(readPendingCommand("fixture")).toBeNull();
     expect(browser.composer).toHaveBeenLastCalledWith("idle");
+  });
+
+  it("resumes a narration paused by the exit overlay when the player stays", async () => {
+    browser.journal.mockResolvedValueOnce({ turns: [pending], conversationTurns: [conversationTurn] });
+    await import("../public/app.js");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(browser.composer).toHaveBeenLastCalledWith("waiting_for_narration");
+
+    browser.exitInProgress = true;
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(browser.composer).toHaveBeenLastCalledWith("waiting_for_narration");
+
+    browser.exitInProgress = false;
+    browser.journal.mockResolvedValue({ turns: [ready], conversationTurns: [conversationTurn] });
+    windowListeners.get("skald:exit-stay")();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(browser.composer).toHaveBeenLastCalledWith("idle");
+    expect(browser.status).toHaveBeenLastCalledWith("ready", "Готов");
   });
 
   it("allows only explicit same-key retry after bounded uncertainty and holds the key on a 5xx", async () => {

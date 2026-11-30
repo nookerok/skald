@@ -102,6 +102,7 @@ import { executeMasterTurnPlan } from "../runtime/master-turn-executor.js";
 import type { ValidatedMasterTurnPlan } from "../runtime/master-turn-validator.js";
 import {
   toPlayerFacingJournalTurns,
+  toPlayerFacingNarrationText,
   toPlayerFacingNarrativeEntries,
   toPlayerFacingPresentation,
   toPlayerFacingState,
@@ -203,16 +204,29 @@ function checkCommandReplay(runtime: WorldRuntime, idempotencyKey: string, reque
 function recoverLostEnvelope(runtime: WorldRuntime, idempotencyKey: string, requestHash: string): JsonResponse | null {
   if (!runtime.store.hasProcessedKey(runtime.worldId, idempotencyKey)) return null;
   const turn = runtime.store.getConversationTurn(runtime.worldId, idempotencyKey);
-  if (!turn || turn.requestHash !== requestHash) return null;
-  const conversationTurn = toConversationTurnDTO(turn);
-  const masterTurn = masterTurnFromTurn(runtime, idempotencyKey, conversationTurn, {
-    kind: masterTurnKindOf(conversationTurn.responseKind),
-    deterministicText: conversationTurn.responseText,
-  }, false);
-  const status = turn.inputClass === "inquiry" || turn.inputClass === "clarification" || turn.inputClass === "meta"
-    ? { status: turn.inputClass }
-    : {};
-  const recovered = json({ ok: true, replayed: true, recovered: true, ...status, conversationTurn, masterTurn });
+  let recovered: JsonResponse | null = null;
+  if (turn) {
+    if (turn.requestHash !== requestHash) return null;
+    const status = turn.inputClass === "inquiry" || turn.inputClass === "clarification" || turn.inputClass === "meta"
+      ? { status: turn.inputClass }
+      : {};
+    recovered = json({
+      ok: true,
+      replayed: true,
+      recovered: true,
+      ...status,
+      ...buildTurnReceiptFields(runtime, idempotencyKey, turn),
+    });
+  } else {
+    // `advance`/`wait` commit TickPassed events and a processed_requests row
+    // but deliberately have no conversation replica. The stored correlation
+    // still bounds exactly the events that key committed, so the receipt can
+    // be rebuilt without executing the command a second time.
+    if (runtime.store.getProcessedRequest(runtime.worldId, idempotencyKey)?.requestKind !== "wait") return null;
+    const tickBody = buildRecoveredTickBody(runtime, idempotencyKey);
+    if (!tickBody) return null;
+    recovered = json({ ...tickBody, replayed: true, recovered: true });
+  }
   try {
     runtime.store.saveCommandReplay(runtime.worldId, idempotencyKey, requestHash, 200, recovered.body);
   } catch {
@@ -221,6 +235,93 @@ function recoverLostEnvelope(runtime: WorldRuntime, idempotencyKey: string, requ
     emitReplayFinalizeDiagnostic(runtime, idempotencyKey, 200);
   }
   return recovered;
+}
+
+/**
+ * Rebuild one committed response body from durable rows only. The command
+ * envelope write is deliberately outside the world transaction, so a failed
+ * write must not turn an already committed tick into a 409 or 404.
+ */
+function buildRecoveredTickBody(runtime: WorldRuntime, idempotencyKey: string): Record<string, unknown> | null {
+  const processed = runtime.store.getProcessedRequest(runtime.worldId, idempotencyKey);
+  if (!processed || processed.requestKind !== "wait") return null;
+  const before = processedStartTime(processed.correlationId);
+  if (before === null) return null;
+  const events = runtime.bus.query();
+  const nextBoundary = processed.nextCorrelationId ? processedStartTime(processed.nextCorrelationId) : null;
+  const after = nextBoundary !== null && nextBoundary >= before
+    ? nextBoundary
+    : runtime.projection.getSnapshot().time;
+  if (after <= before) return null;
+  const committed = events.filter((event) => event.timestamp > before && event.timestamp <= after);
+  if (committed.length === 0) return null;
+  const historical = historicalWorldAt(events, committed[committed.length - 1]!.eventId);
+  const presentation = toPlayerFacingPresentation(selectTurnPresentation(committed, historical.world));
+  return {
+    ok: true,
+    state: serializeWorldState(historical.world, runtime.router !== null && runtime.router.apiKey.length > 0),
+    presentation,
+    masterTurn: buildMasterTurn({
+      worldId: runtime.worldId,
+      idempotencyKey,
+      kind: "action_outcome",
+      worldTimeBefore: before,
+      worldTimeAfter: after,
+      deterministicText: presentation.primary?.text ?? presentation.response?.text ?? "",
+      narrationPending: false,
+    }),
+  };
+}
+
+/** World-time boundary encoded by a tick/command correlation id. */
+function processedStartTime(correlationId: string): number | null {
+  const match = /^(?:wait|cmd)-(\d+)$/u.exec(correlationId);
+  if (!match) return null;
+  const next = Number(match[1]);
+  return Number.isSafeInteger(next) && next > 0 ? next - 1 : null;
+}
+
+/** Shared receipt projection for a turn-backed command. */
+function buildTurnReceiptFields(
+  runtime: WorldRuntime,
+  idempotencyKey: string,
+  turn: Parameters<typeof toConversationTurnDTO>[0],
+): {
+  conversationTurn: ReturnType<typeof toConversationTurnDTO>;
+  masterTurn: MasterTurnDTO;
+  narrationState: ReturnType<typeof resolveNarrationState>;
+  narrationText?: string;
+} {
+  const conversationTurn = toConversationTurnDTO(turn);
+  const narration = runtime.store.getTurnNarrations(runtime.worldId)
+    .get(narrationKey(turn.worldTimeAfter, turn.correlationId));
+  const narrationState = resolveNarrationState(
+    { hasNonFallback: Boolean(narration && !narration.usedFallback) },
+    runtime.narration.statusOf(turn.worldTimeAfter, turn.correlationId),
+  );
+  const narrationText = narrationState === "ready" && narration
+    ? toPlayerFacingNarrationText(narration.text)
+    : null;
+  let masterTurn = buildMasterTurn({
+    worldId: runtime.worldId,
+    idempotencyKey,
+    kind: masterTurnKindOf(turn.responseKind),
+    worldTimeBefore: turn.worldTimeBefore,
+    worldTimeAfter: turn.worldTimeAfter,
+    deterministicText: conversationTurn.responseText,
+    narrationPending: narrationState === "pending",
+  });
+  if (narrationText) {
+    masterTurn = withMasterTurnNarration(masterTurn, "ready", narrationText);
+  } else if (narrationState === "unavailable") {
+    masterTurn = withMasterTurnNarration(masterTurn, "unavailable");
+  }
+  return {
+    conversationTurn,
+    masterTurn,
+    narrationState,
+    ...(narrationText ? { narrationText } : {}),
+  };
 }
 
 /** Dedicated finalize failure: the world committed but the envelope write failed. Never pinned, always retryable. */
@@ -402,8 +503,9 @@ function withActionRejectionConversation(
   }, response.statusCode);
 }
 
-export function serializeWorldStateFromRuntime(r: WorldRuntime) {
-  const world = r.projection.getSnapshot();
+type WorldSnapshot = ReturnType<WorldRuntime["projection"]["getSnapshot"]>;
+
+function serializeWorldState(world: WorldSnapshot, routerAvailable: boolean) {
   return {
     player: { x: world.player.x, y: world.player.y },
     worldTime: world.time,
@@ -426,8 +528,12 @@ export function serializeWorldStateFromRuntime(r: WorldRuntime) {
     heatMap: Object.fromEntries(world.heatMap),
     walls: [...world.walls],
     strategy: [...world.strategy],
-    routerAvailable: r.router !== null && r.router.apiKey.length > 0,
+    routerAvailable,
   };
+}
+
+export function serializeWorldStateFromRuntime(r: WorldRuntime) {
+  return serializeWorldState(r.projection.getSnapshot(), r.router !== null && r.router.apiKey.length > 0);
 }
 
 function buildGuidance(runtime: WorldRuntime) {
@@ -1810,7 +1916,13 @@ export function handleWorldCommandReceipt(runtime: WorldRuntime, url: URL): Json
   if (key.length < 1 || key.length > 128) return error("invalid_request", "key must be 1-128 chars", 400);
   const replay = runtime.store.getCommandReplay(runtime.worldId, key);
   const turn = runtime.store.getConversationTurn(runtime.worldId, key);
-  if (!replay && !turn) return error("receipt_not_found", "command receipt not found", 404);
+  if (!replay && !turn) {
+    // The envelope write can fail after a tick-only command committed. Its
+    // receipt is still derivable from processed_requests and the event log.
+    const recovered = buildRecoveredTickBody(runtime, key);
+    if (!recovered) return error("receipt_not_found", "command receipt not found", 404);
+    return json({ ok: true, receipt: { statusCode: 200, body: { ...recovered, recovered: true } } });
+  }
 
   let statusCode = 200;
   let body: Record<string, unknown> = { ok: true };
@@ -1828,33 +1940,9 @@ export function handleWorldCommandReceipt(runtime: WorldRuntime, url: URL): Json
   }
 
   if (turn) {
-    const conversationTurn = toConversationTurnDTO(turn);
-    const narration = runtime.store.getTurnNarrations(runtime.worldId)
-      .get(narrationKey(turn.worldTimeAfter, turn.correlationId));
-    const narrationState = resolveNarrationState(
-      { hasNonFallback: Boolean(narration && !narration.usedFallback) },
-      runtime.narration.statusOf(turn.worldTimeAfter, turn.correlationId),
-    );
-    let masterTurn = buildMasterTurn({
-      worldId: runtime.worldId,
-      idempotencyKey: key,
-      kind: masterTurnKindOf(turn.responseKind),
-      worldTimeBefore: turn.worldTimeBefore,
-      worldTimeAfter: turn.worldTimeAfter,
-      deterministicText: conversationTurn.responseText,
-      narrationPending: narrationState === "pending",
-    });
-    if (narrationState === "ready" && narration) {
-      masterTurn = withMasterTurnNarration(masterTurn, "ready", narration.text);
-    } else if (narrationState === "unavailable") {
-      masterTurn = withMasterTurnNarration(masterTurn, "unavailable");
-    }
     body = {
       ...body,
-      conversationTurn,
-      masterTurn,
-      narrationState,
-      ...(narrationState === "ready" && narration ? { narrationText: narration.text } : {}),
+      ...buildTurnReceiptFields(runtime, key, turn),
     };
   }
 

@@ -106,6 +106,15 @@ function playerText(text: string): string {
   return localizedPlayerText(text, "Подробности пока неясны.");
 }
 
+/**
+ * Apply the same localized player-text boundary as journal narration. Receipts
+ * re-publish stored prose, so they must not bypass the filter that the journal
+ * applies to the same row.
+ */
+export function toPlayerFacingNarrationText(text: string): string {
+  return playerText(text);
+}
+
 export function toPlayerFacingState(state: Pick<PlayerFacingState, "worldTime" | "eventNumber" | "lastActionTick" | "routerAvailable">): PlayerFacingState {
   return {
     worldTime: state.worldTime,

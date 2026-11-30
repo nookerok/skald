@@ -144,6 +144,38 @@ describe("world-scoped command receipt lookup", () => {
     });
   });
 
+  it("filters ready narration in both receipt fields", async () => {
+    store.recordConversationTurn({
+      worldId,
+      correlationId: "receipt-leaky-narration-correlation",
+      idempotencyKey: "receipt-leaky-narration",
+      requestHash: "receipt-leaky-narration-hash",
+      playerText: "Осмотреться",
+      inputClass: "action",
+      worldTimeBefore: 0,
+      worldTimeAfter: 1,
+      responseKind: "action_outcome",
+      responseText: "Ты осматриваешься.",
+    });
+    store.saveTurnNarration(worldId, 1, {
+      text: "Секрет contact:secret и координаты (12, 34)",
+      model: "receipt-test",
+      usedFallback: false,
+      fallbackReason: null,
+      latencyMs: 0,
+    }, "receipt-leaky-narration-correlation");
+    const response = await api(`/api/worlds/${worldId}/command-receipt?key=receipt-leaky-narration`);
+    expect(response.status).toBe(200);
+    expect(response.body.receipt.body.narrationState).toBe("ready");
+    expect(response.body.receipt.body.narrationText).toBe("Подробности пока неясны.");
+    expect(response.body.receipt.body.masterTurn.narration).toEqual({
+      status: "ready",
+      text: "Подробности пока неясны.",
+    });
+    expect(JSON.stringify(response.body)).not.toContain("contact:secret");
+    expect(JSON.stringify(response.body)).not.toContain("(12, 34)");
+  });
+
   it("returns the saved command envelope for advance outcomes without a dialogue turn", async () => {
     const command = await api(`/api/worlds/${worldId}/command`, {
       method: "POST",
