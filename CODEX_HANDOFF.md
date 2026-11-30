@@ -1,6 +1,6 @@
-# Tick receipt recovery and exit-stay narration (2026-11-30, candidate a402307, deploy BLOCKED)
+# Tick receipt recovery and exit-stay narration (2026-11-30, deployed 0b55372 / code a402307, provider BLOCKED)
 
-- Candidate `a402307` closes the three reviewed gaps in `e0b0e60`:
+- Code `a402307` closes the three reviewed gaps in `e0b0e60`:
   - a committed `advance`/`wait` whose envelope write failed is rebuilt from
     the durable `processed_requests` correlation and the Event Log, so the
     same-key retry and `/command-receipt` answer `200` instead of `409`/`404`;
@@ -14,20 +14,38 @@
   receipt lookup before retry), filtered ready narration in both fields, and
   exit-stay while a narration wait is paused. Full `npm run validate` PASS:
   271 files, 3526 passed / 1 skipped; clean clone `a402307` with `npm ci` +
-  `npm run validate` PASS.
-- Published `2aed833..a402307`. Pi remains on `7890fec`; the root filesystem
-  still has **0 available**, so deployment is intentionally not rerun yet.
-  Service and all three timers are active; health 200.
-- Proposed archive list (15 old `codex-gm-p3-session-*` QA directories,
-  2,132,364,788 bytes ≈ 1.99 GiB, all from 2026-11-08..2026-11-18):
-  `20261108-a`, `20261108-b`, `20261108-c`, `20261108-current`,
-  `20261111-run01`, `20261111-run02`, `20261115-opencode23-r01..r05`,
-  `20261115-v2`, `20261116T1901Z-opencode-live`,
-  `20261118-point2-r01`, `20261118-point3-r01`.
-  `20261108-current2` is excluded: PID 3926745 still serves it on port 3100.
-  `opencode-server`, `ai-discovery`, the production SQLite and all backups are
-  untouched. No archive/delete has been performed; destination and list need
-  explicit approval.
+  `npm run validate` PASS. Published `2aed833..a402307`; docs HEAD is
+  `0b55372`.
+- Storage: the approved 15 old `codex-gm-p3-session-*` QA directories were
+  archived to
+  `C:\Temp\opencode\skald-qa-archive\skald-qa-sessions-20261108-20261118.tar.gz`
+  (707 MiB, SHA-256
+  `322a63882b11f314121116c53cab610f2d50f6ce2a801d533c7d90c5a0585825`;
+  63,038-file manifest verified after extraction), then deleted from the Pi.
+  `20261108-current2` (live port 3100), `opencode-server`, `ai-discovery`, the
+  production SQLite and all backups were preserved. Root free space: **2.1G**.
+- Updater deployed `0b55372` and created the verified rollback backup
+  `/home/nooker/skald-data/backups/backup-7890fec01f5e99d90829a75a3069ab38a4d318fe-pre-update-20261130-071239.sqlite`
+  (78M, SHA-256
+  `e438bce0eae465609739083996f3ac80161eff8b9f45045e8cdfddbdfbd11f55`,
+  `integrity_check = ok`). Service and all three timers are active; health 200;
+  scoped state 200; scratch-world smoke passed (wait 200, same-key replay 200,
+  changed-input conflict 409).
+- The updater returned `1` only at its AI acceptance gate:
+  `/api/ops/ai-probe` and `/api/ops/intent-probe` return 503 because
+  `opencode-go/glm-5.3-flash` is unavailable at the opencode_server provider
+  (`interpret` and `narrate` both `response_status` 503). This is an external
+  provider failure, not a code rollback condition; the code stayed deployed.
+- Browser QA on the deployed commit passed desktop 1000×700 and mobile
+  390×844: reload after a committed response, reload during narration pending,
+  and «Остаться» during a paused narration wait all leave exactly one completed
+  master card, release the composer, and show no duplicate POST; no horizontal
+  overflow on mobile and no console errors. Evidence:
+  `C:\Temp\opencode\skald-qa\a402307-browser-qa.json` /
+  `.md`, desktop `a402307-desktop-1000x700.jpg`, mobile
+  `a402307-mobile-390x844.jpg`. Ready-narration visual is **BLOCKED** by the
+  provider 503; the receipt filter itself is covered by tests. Human acceptance
+  is **NOT RUN**.
 
 # Command receipt filtering and scroll stability (2026-11-29, previous candidate e0b0e60, deploy BLOCKED)
 
