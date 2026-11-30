@@ -1,4 +1,35 @@
-# Command receipt filtering and scroll stability (2026-11-29, candidate e0b0e60, deploy BLOCKED)
+# Tick receipt recovery and exit-stay narration (2026-11-30, candidate a402307, deploy BLOCKED)
+
+- Candidate `a402307` closes the three reviewed gaps in `e0b0e60`:
+  - a committed `advance`/`wait` whose envelope write failed is rebuilt from
+    the durable `processed_requests` correlation and the Event Log, so the
+    same-key retry and `/command-receipt` answer `200` instead of `409`/`404`;
+  - ready narration in a receipt now goes through
+    `toPlayerFacingNarrationText`, the same boundary as journal narration, in
+    both `narrationText` and `masterTurn.narration.text`;
+  - choosing «Остаться» after narration polling was paused by the exit overlay
+    refreshes the journal, re-arms a still-pending poll, and otherwise releases
+    the composer to idle.
+- Regressions: advance and wait post-commit envelope failures (including
+  receipt lookup before retry), filtered ready narration in both fields, and
+  exit-stay while a narration wait is paused. Full `npm run validate` PASS:
+  271 files, 3526 passed / 1 skipped; clean clone `a402307` with `npm ci` +
+  `npm run validate` PASS.
+- Published `2aed833..a402307`. Pi remains on `7890fec`; the root filesystem
+  still has **0 available**, so deployment is intentionally not rerun yet.
+  Service and all three timers are active; health 200.
+- Proposed archive list (15 old `codex-gm-p3-session-*` QA directories,
+  2,132,364,788 bytes ≈ 1.99 GiB, all from 2026-11-08..2026-11-18):
+  `20261108-a`, `20261108-b`, `20261108-c`, `20261108-current`,
+  `20261111-run01`, `20261111-run02`, `20261115-opencode23-r01..r05`,
+  `20261115-v2`, `20261116T1901Z-opencode-live`,
+  `20261118-point2-r01`, `20261118-point3-r01`.
+  `20261108-current2` is excluded: PID 3926745 still serves it on port 3100.
+  `opencode-server`, `ai-discovery`, the production SQLite and all backups are
+  untouched. No archive/delete has been performed; destination and list need
+  explicit approval.
+
+# Command receipt filtering and scroll stability (2026-11-29, previous candidate e0b0e60, deploy BLOCKED)
 
 - Candidate `e0b0e60` fixes the remaining receipt and interface gaps:
   - receipt lookup now reads the saved command replay envelope, so `advance`
