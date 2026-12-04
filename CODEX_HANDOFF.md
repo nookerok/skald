@@ -1,3 +1,31 @@
+# Receipt identity, exact tick bounds and timeout retry (2026-12-04, local 2efe8ed, push/deploy BLOCKED)
+
+- `2efe8ed` closes the four findings from the a402307 review:
+  - `processed_requests` now stores the original `request_hash` and exact
+    `world_time_before`/`world_time_after` atomically with command acceptance
+    (schema v14). Tick receipt recovery requires the stored hash to match, so a
+    different input under the same key is a 409 and cannot pin its own hash;
+  - recovery reads the stored world-time window instead of the current world
+    time, so a later presence acknowledgement or `wait 3` cannot be attributed
+    to an earlier `advance 2`;
+  - recovered receipts use the public `toPlayerFacingState` DTO, and reading a
+    stored envelope re-applies that boundary to legacy dirty bodies;
+  - a 409 conflict is never saved as the command envelope;
+  - after a send timeout, «Остаться» keeps `RETRYABLE_FAILURE` and the
+    same-key «Повторить» affordance instead of showing a false «Готов».
+- Regressions cover wrong-input substitution, exact 0→2 receipt bounds after
+  presence + `wait 3`, public-state keys, legacy stored-envelope projection,
+  and timeout+«Остаться». Full `npm run validate` PASS: 271 files,
+  3528 passed / 1 skipped. A clean local clone of `2efe8ed` with
+  `npm ci --offline` + `npm run validate` also PASS.
+- Push is not confirmed: `ssh: connect to host github.com port 22:
+  Connection timed out`. Pi SSH/HTTP are also unverified from this session, so
+  deployment was **not attempted**. The last reported live state remains
+  `0b55372` (code `a402307`). Next step requires network recovery: push
+  `2efe8ed`, run the updater, verify the v14 migration and rollback backup,
+  then rerun browser QA. Provider 503 still blocks ready-narration visual
+  acceptance.
+
 # Tick receipt recovery and exit-stay narration (2026-11-30, deployed 0b55372 / code a402307, provider BLOCKED)
 
 - Code `a402307` closes the three reviewed gaps in `e0b0e60`:
