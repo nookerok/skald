@@ -194,6 +194,32 @@ describe("world-scoped command receipt lookup", () => {
     expect(response.body.receipt.body.conversationTurn).toBeUndefined();
   });
 
+  it("projects an already saved receipt state to the public DTO", async () => {
+    store.saveCommandReplay(worldId, "receipt-legacy-state", "receipt-legacy-state-hash", 200,
+      JSON.stringify({
+        ok: true,
+        state: {
+          worldTime: 4,
+          eventNumber: 7,
+          lastActionTick: 4,
+          routerAvailable: true,
+          player: { x: 12, y: 34 },
+          observations: { secret: true },
+          relations: [{ from: "a", to: "b", kind: "trust", value: 1 }],
+        },
+      }));
+    const response = await api(`/api/worlds/${worldId}/command-receipt?key=receipt-legacy-state`);
+    expect(response.status).toBe(200);
+    expect(response.body.receipt.body.state).toEqual({
+      worldTime: 4,
+      eventNumber: 7,
+      lastActionTick: 4,
+      routerAvailable: true,
+    });
+    expect(JSON.stringify(response.body)).not.toContain("observations");
+    expect(JSON.stringify(response.body)).not.toContain("relations");
+  });
+
   it("returns a saved 400 refusal as a definitive receipt, not a 404", async () => {
     store.saveCommandReplay(worldId, "receipt-refused", "receipt-refused-hash", 400,
       JSON.stringify({ ok: false, error: { code: "invalid_request", message: "Сохранённый отказ" } }));

@@ -280,6 +280,29 @@ describe("player-side reply publication", () => {
     expect(browser.status).toHaveBeenLastCalledWith("ready", "Готов");
   });
 
+  it("keeps same-key retry available when Stay follows a send timeout", async () => {
+    const { readPendingCommand } = await import("../public/pending-command.js");
+    let rejectSend;
+    browser.send.mockImplementationOnce(() => new Promise((_, reject) => { rejectSend = reject; }));
+    await import("../public/app.js");
+    await vi.advanceTimersByTimeAsync(0);
+    const submit = browser.handle("Осмотреться");
+    await vi.advanceTimersByTimeAsync(200);
+    expect(browser.composer).toHaveBeenLastCalledWith("submitting");
+    rejectSend(Object.assign(new Error("timeout"), { name: "AbortError" }));
+    await vi.advanceTimersByTimeAsync(1000);
+    await submit;
+    expect(browser.composer).toHaveBeenLastCalledWith("retryable_failure");
+    expect(readPendingCommand("fixture")?.idempotencyKey).toBe("same-key");
+
+    browser.exitInProgress = false;
+    windowListeners.get("skald:exit-stay")();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(browser.composer).toHaveBeenLastCalledWith("retryable_failure");
+    expect(readPendingCommand("fixture")?.idempotencyKey).toBe("same-key");
+    expect(browser.send).toHaveBeenCalledTimes(1);
+  });
+
   it("allows only explicit same-key retry after bounded uncertainty and holds the key on a 5xx", async () => {
     const { rememberPendingCommand, readPendingCommand } = await import("../public/pending-command.js");
     rememberPendingCommand("fixture", "Осматриваю двор", "already-sent");

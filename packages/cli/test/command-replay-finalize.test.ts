@@ -130,32 +130,90 @@ describe("replay finalize contract", () => {
       expect(advance.statusCode).toBe(500);
       expect(store.getCommandReplay(worldId, "rk-advance")).toBeNull();
       expect(store.getConversationTurn(worldId, "rk-advance")).toBeNull();
+      expect(store.getProcessedRequest(worldId, "rk-advance")).toMatchObject({
+        requestKind: "wait",
+        requestHash: expect.any(String),
+        worldTimeBefore: 0,
+        worldTimeAfter: 2,
+      });
       const timeAfterAdvance = runtime.projection.getSnapshot().time;
-      const eventsAfterAdvance = runtime.bus.query().length;
+
+      // A different input with the same key must not harvest the original
+      // command's receipt and pin its own hash.
+      const substituted = await handleWorldCommand(runtime, { input: "wait", idempotencyKey: "rk-advance" });
+      expect(substituted.statusCode).toBe(409);
+      expect(store.getCommandReplay(worldId, "rk-advance")).toBeNull();
+      expect(runtime.projection.getSnapshot().time).toBe(timeAfterAdvance);
+
+      // A presence acknowledgement inserts an unrecognised processed key, and
+      // an independent wait later moves the world. The original receipt must
+      // still describe only its own 0→2 window.
+      store.acknowledgeObserverCheckpoint({
+        worldId,
+        idempotencyKey: "rk-presence",
+        requestHash: "presence-rk",
+        correlationId: "ack-rk",
+        observerId: "player",
+        lastPresenceWorldTime: timeAfterAdvance,
+        lastPresenceEventNumber: runtime.projection.getSnapshot().eventNumber,
+        beliefRevision: 1,
+      });
+      const later = await handleWorldWait(runtime, { count: 3, idempotencyKey: "rk-later" });
+      expect(later.statusCode).toBe(200);
+      expect(runtime.projection.getSnapshot().time).toBe(5);
+      const eventsAfterLater = runtime.bus.query().length;
+
+      const advanceReceipt = handleWorldCommandReceipt(runtime, new URL(`http://127.0.0.1/api/worlds/${worldId}/command-receipt?key=rk-advance`));
+      expect(advanceReceipt.statusCode).toBe(200);
+      const advanceReceiptBody = JSON.parse(advanceReceipt.body);
+      expect(advanceReceiptBody.receipt.body.state).toEqual({
+        worldTime: 2,
+        eventNumber: expect.any(Number),
+        lastActionTick: expect.any(Number),
+        routerAvailable: false,
+      });
+      expect(Object.keys(advanceReceiptBody.receipt.body.state).sort()).toEqual([
+        "eventNumber", "lastActionTick", "routerAvailable", "worldTime",
+      ]);
+      expect(advanceReceiptBody.receipt.body.masterTurn.worldTimeBefore).toBe(0);
+      expect(advanceReceiptBody.receipt.body.masterTurn.worldTimeAfter).toBe(2);
 
       const advanceRetry = await handleWorldCommand(runtime, { input: "advance 2", idempotencyKey: "rk-advance" });
       expect(advanceRetry.statusCode).toBe(200);
       const advanceBody = JSON.parse(advanceRetry.body);
       expect(advanceBody).toMatchObject({ ok: true, replayed: true, recovered: true });
-      expect(advanceBody.state.worldTime).toBe(timeAfterAdvance);
+      expect(advanceBody.state.worldTime).toBe(2);
       expect(advanceBody.conversationTurn).toBeUndefined();
-      expect(runtime.projection.getSnapshot().time).toBe(timeAfterAdvance);
-      expect(runtime.bus.query()).toHaveLength(eventsAfterAdvance);
+      expect(runtime.projection.getSnapshot().time).toBe(5);
+      expect(runtime.bus.query()).toHaveLength(eventsAfterLater);
 
       // wait: the receipt endpoint must recover even before the POST retry.
       save.mockImplementationOnce(() => { throw new Error("disk fault after wait"); });
       const wait = await handleWorldWait(runtime, { count: 2, idempotencyKey: "rk-wait" });
       expect(wait.statusCode).toBe(500);
       expect(store.getConversationTurn(worldId, "rk-wait")).toBeNull();
+      expect(store.getProcessedRequest(worldId, "rk-wait")).toMatchObject({
+        requestHash: expect.any(String),
+        worldTimeBefore: 5,
+        worldTimeAfter: 7,
+      });
       const timeAfterWait = runtime.projection.getSnapshot().time;
       const eventsAfterWait = runtime.bus.query().length;
+
+      const wrongTick = await handleWorldCommand(runtime, { input: "advance 2", idempotencyKey: "rk-wait" });
+      expect(wrongTick.statusCode).toBe(409);
 
       const receipt = handleWorldCommandReceipt(runtime, new URL(`http://127.0.0.1/api/worlds/${worldId}/command-receipt?key=rk-wait`));
       expect(receipt.statusCode).toBe(200);
       const receiptBody = JSON.parse(receipt.body);
       expect(receiptBody.receipt.statusCode).toBe(200);
       expect(receiptBody.receipt.body).toMatchObject({ ok: true, recovered: true });
-      expect(receiptBody.receipt.body.state.worldTime).toBe(timeAfterWait);
+      expect(receiptBody.receipt.body.state).toEqual({
+        worldTime: timeAfterWait,
+        eventNumber: expect.any(Number),
+        lastActionTick: expect.any(Number),
+        routerAvailable: false,
+      });
 
       const waitRetry = await handleWorldWait(runtime, { count: 2, idempotencyKey: "rk-wait" });
       expect(waitRetry.statusCode).toBe(200);

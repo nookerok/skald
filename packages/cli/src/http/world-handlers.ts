@@ -136,6 +136,29 @@ function error(code: string, message: string, statusCode = 400): JsonResponse {
   return json({ ok: false, error: { code, message } }, statusCode);
 }
 
+/**
+ * Re-apply the public state boundary to a stored envelope. Normal responses
+ * already contain only the four public fields, but an older recovered envelope
+ * could have persisted the internal projection. Reading it must not reopen that
+ * leak.
+ */
+function projectStoredReceiptBody(body: Record<string, unknown>): Record<string, unknown> {
+  const state = body["state"];
+  if (!state || typeof state !== "object" || Array.isArray(state)) return body;
+  const record = state as Record<string, unknown>;
+  if (typeof record["worldTime"] !== "number" || typeof record["eventNumber"] !== "number"
+    || typeof record["lastActionTick"] !== "number") return body;
+  return {
+    ...body,
+    state: {
+      worldTime: record["worldTime"],
+      eventNumber: record["eventNumber"],
+      lastActionTick: record["lastActionTick"],
+      routerAvailable: record["routerAvailable"] === true,
+    },
+  };
+}
+
 function safeError(err: unknown): string {
   if (err instanceof Error) {
     if (err.name === "DuplicateRequestError") return "duplicate request";
@@ -179,7 +202,7 @@ function checkCommandReplay(runtime: WorldRuntime, idempotencyKey: string, reque
   const row = runtime.store.getCommandReplay(runtime.worldId, idempotencyKey);
   if (!row) return recoverLostEnvelope(runtime, idempotencyKey, requestHash);
   if (row.requestHash !== requestHash) return error("idempotency_conflict", "duplicate idempotencyKey", 409);
-  const payload = JSON.parse(row.responseBody) as Record<string, unknown>;
+  const payload = projectStoredReceiptBody(JSON.parse(row.responseBody) as Record<string, unknown>);
   emitCommandOutcome(
     runtime.diagnostics,
     readOnlyCommandDiagnostics({ worldTime: runtime.projection.getSnapshot().time, outcome: "replayed" }),
@@ -219,10 +242,13 @@ function recoverLostEnvelope(runtime: WorldRuntime, idempotencyKey: string, requ
     });
   } else {
     // `advance`/`wait` commit TickPassed events and a processed_requests row
-    // but deliberately have no conversation replica. The stored correlation
-    // still bounds exactly the events that key committed, so the receipt can
-    // be rebuilt without executing the command a second time.
-    if (runtime.store.getProcessedRequest(runtime.worldId, idempotencyKey)?.requestKind !== "wait") return null;
+    // but deliberately have no conversation replica. The original request hash
+    // and world-time window are stored atomically with that acceptance, so a
+    // retry cannot substitute another input and the receipt cannot absorb
+    // later presence/command events.
+    const processed = runtime.store.getProcessedRequest(runtime.worldId, idempotencyKey);
+    if (!processed || processed.requestKind !== "wait") return null;
+    if (processed.requestHash === null || processed.requestHash !== requestHash) return null;
     const tickBody = buildRecoveredTickBody(runtime, idempotencyKey);
     if (!tickBody) return null;
     recovered = json({ ...tickBody, replayed: true, recovered: true });
@@ -245,21 +271,22 @@ function recoverLostEnvelope(runtime: WorldRuntime, idempotencyKey: string, requ
 function buildRecoveredTickBody(runtime: WorldRuntime, idempotencyKey: string): Record<string, unknown> | null {
   const processed = runtime.store.getProcessedRequest(runtime.worldId, idempotencyKey);
   if (!processed || processed.requestKind !== "wait") return null;
-  const before = processedStartTime(processed.correlationId);
-  if (before === null) return null;
+  const before = processed.worldTimeBefore;
+  const after = processed.worldTimeAfter;
+  if (before === null || after === null || !Number.isSafeInteger(before) || !Number.isSafeInteger(after) || after <= before) return null;
   const events = runtime.bus.query();
-  const nextBoundary = processed.nextCorrelationId ? processedStartTime(processed.nextCorrelationId) : null;
-  const after = nextBoundary !== null && nextBoundary >= before
-    ? nextBoundary
-    : runtime.projection.getSnapshot().time;
-  if (after <= before) return null;
   const committed = events.filter((event) => event.timestamp > before && event.timestamp <= after);
   if (committed.length === 0) return null;
   const historical = historicalWorldAt(events, committed[committed.length - 1]!.eventId);
   const presentation = toPlayerFacingPresentation(selectTurnPresentation(committed, historical.world));
   return {
     ok: true,
-    state: serializeWorldState(historical.world, runtime.router !== null && runtime.router.apiKey.length > 0),
+    state: toPlayerFacingState({
+      worldTime: historical.world.time,
+      eventNumber: historical.world.eventNumber,
+      lastActionTick: historical.world.lastActionTick,
+      routerAvailable: runtime.router !== null && runtime.router.apiKey.length > 0,
+    }),
     presentation,
     masterTurn: buildMasterTurn({
       worldId: runtime.worldId,
@@ -271,14 +298,6 @@ function buildRecoveredTickBody(runtime: WorldRuntime, idempotencyKey: string): 
       narrationPending: false,
     }),
   };
-}
-
-/** World-time boundary encoded by a tick/command correlation id. */
-function processedStartTime(correlationId: string): number | null {
-  const match = /^(?:wait|cmd)-(\d+)$/u.exec(correlationId);
-  if (!match) return null;
-  const next = Number(match[1]);
-  return Number.isSafeInteger(next) && next > 0 ? next - 1 : null;
 }
 
 /** Shared receipt projection for a turn-backed command. */
@@ -366,7 +385,10 @@ function emitReplayFinalizeDiagnostic(runtime: WorldRuntime, idempotencyKey: str
  * recoverLostEnvelope) instead of being swallowed.
  */
 function recordCommandReplay(runtime: WorldRuntime, idempotencyKey: string, requestHash: string, response: JsonResponse): void {
-  if (response.statusCode >= 500) return;
+  // 5xx is retryable, and 409 is a conflicting reuse of an already accepted
+  // key. Pinning either would let the conflicting retry overwrite the original
+  // command's identity and turn the correct retry into a permanent 409.
+  if (response.statusCode >= 500 || response.statusCode === 409) return;
   const fail = (): never => {
     emitReplayFinalizeDiagnostic(runtime, idempotencyKey, response.statusCode);
     throw new ReplayEnvelopeError(runtime.worldId, response.statusCode);
@@ -1192,7 +1214,7 @@ async function respondToOnlineTick(
   idempotencyKey: string,
   setNarration: (turn: NarrationTurn | null) => void,
 ): Promise<JsonResponse> {
-  const r = await runTicksForRuntime(runtime, 1, idempotencyKey, { playerOffline: false }, { playerText: input });
+  const r = await runTicksForRuntime(runtime, 1, idempotencyKey, { playerOffline: false }, conversationRequestHash(input), { playerText: input });
   if ("type" in r && (r as any).type === "IdempotencyReject")
     return error("idempotency_conflict", "duplicate idempotencyKey", 409);
   const tickResult = r as { tickEvents: DomainEvent[] };
@@ -1245,7 +1267,7 @@ export async function handleWorldCommand(runtime: WorldRuntime, body: unknown): 
 
 /** The existing execution + recoverable replay publication, shared by both routes. */
 async function executeAndRecordCommand(runtime: WorldRuntime, input: string, idempotencyKey: string, requestHash: string): Promise<JsonResponse> {
-  const response = await handleWorldCommandInner(runtime, input, idempotencyKey);
+  const response = await handleWorldCommandInner(runtime, input, idempotencyKey, requestHash);
   try {
     recordCommandReplay(runtime, idempotencyKey, requestHash, response);
   } catch (err) {
@@ -1255,7 +1277,7 @@ async function executeAndRecordCommand(runtime: WorldRuntime, input: string, ide
   return response;
 }
 
-async function handleWorldCommandInner(runtime: WorldRuntime, input: string, idempotencyKey: string): Promise<JsonResponse> {
+async function handleWorldCommandInner(runtime: WorldRuntime, input: string, idempotencyKey: string, requestHash: string): Promise<JsonResponse> {
   // Re-checked INSIDE the per-world queue so a concurrent request with the
   // same idempotency key observes the first commit and replays it, instead of
   // racing past the check (review: concurrent idempotency).
@@ -1581,7 +1603,7 @@ async function handleWorldCommandInner(runtime: WorldRuntime, input: string, ide
         const n = Number(raw);
         if (!Number.isSafeInteger(n) || n < 1 || n > 100) return error("invalid_request", "advance N (1-100, integer)");
         const timeBeforeAdvance = runtime.projection.getSnapshot().time;
-        const r = await runTicksForRuntime(runtime, n, idempotencyKey, { playerOffline: true });
+        const r = await runTicksForRuntime(runtime, n, idempotencyKey, { playerOffline: true }, requestHash);
         if ("type" in r && (r as any).type === "IdempotencyReject")
           return error("idempotency_conflict", "duplicate idempotencyKey", 409);
         const tickResult = r as { tickEvents: DomainEvent[] };
@@ -1932,7 +1954,7 @@ export function handleWorldCommandReceipt(runtime: WorldRuntime, url: URL): Json
       if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
         return error("receipt_invalid", "stored command receipt is not an object", 500);
       }
-      body = parsed as Record<string, unknown>;
+      body = projectStoredReceiptBody(parsed as Record<string, unknown>);
       statusCode = replay.statusCode;
     } catch {
       return error("receipt_invalid", "stored command receipt is invalid", 500);
@@ -2044,7 +2066,7 @@ export async function handleWorldWait(runtime: WorldRuntime, body: unknown): Pro
   const replayed = checkCommandReplay(runtime, idempotencyKey, requestHash);
   if (replayed) return replayed;
 
-  const response = await handleWorldWaitInner(runtime, n, idempotencyKey);
+  const response = await handleWorldWaitInner(runtime, n, idempotencyKey, requestHash);
   try {
     recordCommandReplay(runtime, idempotencyKey, requestHash, response);
   } catch (err) {
@@ -2054,11 +2076,11 @@ export async function handleWorldWait(runtime: WorldRuntime, body: unknown): Pro
   return response;
 }
 
-async function handleWorldWaitInner(runtime: WorldRuntime, n: number, idempotencyKey: string): Promise<JsonResponse> {
+async function handleWorldWaitInner(runtime: WorldRuntime, n: number, idempotencyKey: string, requestHash: string): Promise<JsonResponse> {
   return runtime.queue.enqueue(async () => {
     try {
       const timeBeforeWait = runtime.projection.getSnapshot().time;
-      const result = await runTicksForRuntime(runtime, n, idempotencyKey, { playerOffline: false });
+      const result = await runTicksForRuntime(runtime, n, idempotencyKey, { playerOffline: false }, requestHash);
       if ("type" in result && (result as IdempotencyReject).type === "IdempotencyReject")
         return error("idempotency_conflict", "duplicate idempotencyKey", 409);
       const tickResult = result as { tickEvents: DomainEvent[] };
@@ -2555,6 +2577,9 @@ export async function runCommandCycleForRuntime(
         idempotencyKey,
         requestKind: "command",
         correlationId,
+        requestHash: conversationRequestHash(input),
+        worldTimeBefore,
+        worldTimeAfter: projectedWorld.time,
         conversationTurn: buildActionConversationTurn({
           worldId: runtime.worldId,
           correlationId,
@@ -2998,6 +3023,7 @@ async function runTicksForRuntime(
   count: number,
   idempotencyKey: string,
   options: { playerOffline: boolean },
+  requestHash: string,
   conversation?: { playerText: string },
 ): Promise<{ tickEvents: DomainEvent[] } | IdempotencyReject> {
   if (!Number.isSafeInteger(count) || count < 1 || count > 100) {
@@ -3029,6 +3055,9 @@ async function runTicksForRuntime(
           idempotencyKey,
           requestKind: "wait",
           correlationId,
+          requestHash,
+          worldTimeBefore: startTs,
+          worldTimeAfter: projectedWorld.time,
           conversationTurn: buildActionConversationTurn({
             worldId: runtime.worldId,
             correlationId,
@@ -3040,7 +3069,16 @@ async function runTicksForRuntime(
           }),
         }),
       }
-    : { commitContext: { idempotencyKey, requestKind: "wait", correlationId } as CommitContext };
+    : {
+        commitContext: {
+          idempotencyKey,
+          requestKind: "wait",
+          correlationId,
+          requestHash,
+          worldTimeBefore: startTs,
+          worldTimeAfter: startTs + count,
+        } as CommitContext,
+      };
 
   try {
     const { committed } = runtime.engine.processSequence(rootEvents, options2);

@@ -205,6 +205,8 @@ export function executeMasterTurnPlan(
             idempotencyKey: commit.idempotencyKey,
             requestKind: "command",
             correlationId,
+            worldTimeBefore: before.time,
+            worldTimeAfter: projectedWorld.time,
             conversationTurn: commit.buildDraft(staged, projectedWorld, preEvents),
           }),
         }

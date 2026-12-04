@@ -20,6 +20,9 @@ export interface CommitOptions {
   readonly idempotencyKey: string | undefined;
   readonly requestKind: "command" | "wait" | undefined;
   readonly correlationId: string | undefined;
+  readonly requestHash?: string | undefined;
+  readonly worldTimeBefore?: number | undefined;
+  readonly worldTimeAfter?: number | undefined;
 }
 
 function adaptStore(store: MultiWorldStore, worldId: string): PersistenceStore {
@@ -38,6 +41,9 @@ function adaptStore(store: MultiWorldStore, worldId: string): PersistenceStore {
         idempotencyKey: options.idempotencyKey,
         requestKind: options.requestKind,
         correlationId: options.correlationId,
+        requestHash: options.requestHash,
+        worldTimeBefore: options.worldTimeBefore,
+        worldTimeAfter: options.worldTimeAfter,
       } : undefined);
     },
     close(): void {

@@ -238,11 +238,14 @@ export class WorldRuntimeManager {
       ? createRules(spatial, () => buildObserverMap(bus.query(), spatial, true))
       : createRules();
     const committer: (events: readonly DomainEvent[], ctx: CommitContext) => void = (events, ctx) => {
-      const opts = ctx as { idempotencyKey?: string; requestKind?: string; correlationId?: string; conversationTurn?: import("../conversation/types.js").ConversationTurnDraft };
+      const opts = ctx as { idempotencyKey?: string; requestKind?: string; correlationId?: string; requestHash?: string; worldTimeBefore?: number; worldTimeAfter?: number; conversationTurn?: import("../conversation/types.js").ConversationTurnDraft };
       this.store.commitBatch(worldId, events, {
         idempotencyKey: opts?.idempotencyKey ?? undefined,
         requestKind: (opts?.requestKind as "command" | "wait" | undefined) ?? undefined,
         correlationId: opts?.correlationId ?? undefined,
+        requestHash: opts?.requestHash,
+        worldTimeBefore: opts?.worldTimeBefore,
+        worldTimeAfter: opts?.worldTimeAfter,
         conversationTurn: opts?.conversationTurn,
       });
     };

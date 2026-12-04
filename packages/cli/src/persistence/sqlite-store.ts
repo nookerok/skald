@@ -5,7 +5,7 @@ const _require = createRequire(import.meta.url);
 import type { DomainEvent } from "@skald/event-bus";
 import type { ObserverCheckpoint, TurnNarration } from "@skald/world";
 import { narrationKey } from "@skald/world";
-import { migrateV10ToV11, migrateV11ToV12, migrateV12ToV13, migrateV9ToV10 } from "./migrations.js";
+import { migrateV10ToV11, migrateV11ToV12, migrateV12ToV13, migrateV13ToV14, migrateV9ToV10 } from "./migrations.js";
 import { configureDatabase, execSchemaV9 } from "./schema.js";
 import { migrateV1ToV2, migrateV2ToV3, migrateV3ToV4, migrateV4ToV5, migrateV5ToV6, migrateV6ToV7, migrateV7ToV8, migrateV8ToV9, validateUserVersion, verifyIntegrity } from "./migrations.js";
 import { LEGACY_WORLD_ID, type WorldId, type WorldRecord } from "./types.js";
@@ -18,6 +18,9 @@ export interface CommitOptions {
   readonly idempotencyKey: string | undefined;
   readonly requestKind: "command" | "wait" | undefined;
   readonly correlationId: string | undefined;
+  readonly requestHash?: string | undefined;
+  readonly worldTimeBefore?: number | undefined;
+  readonly worldTimeAfter?: number | undefined;
   readonly conversationTurn?: ConversationTurnDraft | undefined;
 }
 
@@ -42,7 +45,13 @@ export interface MultiWorldStore {
   getProcessedRequest(
     worldId: WorldId,
     key: string,
-  ): { requestKind: string; correlationId: string; nextCorrelationId: string | null } | null;
+  ): {
+    requestKind: string;
+    correlationId: string;
+    requestHash: string | null;
+    worldTimeBefore: number | null;
+    worldTimeAfter: number | null;
+  } | null;
   commitBatch(worldId: WorldId, events: readonly DomainEvent[], options?: CommitOptions): void;
   listWorlds(): WorldRecord[];
   getWorldRecord(worldId: WorldId): WorldRecord | null;
@@ -288,6 +297,9 @@ export function createMultiWorldStore(dbPath: string): MultiWorldStore {
   } else if (versionAction === "migrateV13") {
     migrateV12ToV13(db);
     console.log("[persistence] migrated v12->v13: command response envelopes added");
+  } else if (versionAction === "migrateV14") {
+    migrateV13ToV14(db);
+    console.log("[persistence] migrated v13->v14: durable command identity columns added");
   } else {
     // Already v10+ — verify
     verifyIntegrity(db);
@@ -313,22 +325,23 @@ export function createMultiWorldStore(dbPath: string): MultiWorldStore {
     migrateV12ToV13(db);
     console.log("[persistence] migrated v12->v13: command response envelopes added");
   }
+  if ((db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version === 13) {
+    migrateV13ToV14(db);
+    console.log("[persistence] migrated v13->v14: durable command identity columns added");
+  }
 
   // Prepared statements
   const loadEvents = db.prepare("SELECT * FROM events WHERE world_id = ? ORDER BY seq ASC");
   const loadKeys = db.prepare("SELECT idempotency_key FROM processed_requests WHERE world_id = ?");
   const checkKey = db.prepare("SELECT 1 FROM processed_requests WHERE world_id = ? AND idempotency_key = ?");
   const getProcessedRequestRow = db.prepare(
-    "SELECT rowid AS row_id, request_kind, correlation_id FROM processed_requests WHERE world_id = ? AND idempotency_key = ?",
-  );
-  const getNextProcessedRequestRow = db.prepare(
-    "SELECT correlation_id FROM processed_requests WHERE world_id = ? AND rowid > ? ORDER BY rowid ASC LIMIT 1",
+    "SELECT request_kind, correlation_id, request_hash, world_time_before, world_time_after FROM processed_requests WHERE world_id = ? AND idempotency_key = ?",
   );
   const insertEvent = db.prepare(
     "INSERT INTO events (world_id, event_id, type, schema_version, payload_json, timestamp, causation_id, correlation_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
   );
   const insertKey = db.prepare(
-    "INSERT INTO processed_requests (world_id, idempotency_key, request_kind, correlation_id) VALUES (?, ?, ?, ?)",
+    "INSERT INTO processed_requests (world_id, idempotency_key, request_kind, correlation_id, request_hash, world_time_before, world_time_after) VALUES (?, ?, ?, ?, ?, ?, ?)",
   );
   const updateLastPlayed = db.prepare(
     "UPDATE worlds SET last_played_at = ? WHERE world_id = ?",
@@ -506,14 +519,21 @@ export function createMultiWorldStore(dbPath: string): MultiWorldStore {
 
     getProcessedRequest(worldId: WorldId, key: string) {
       const row = getProcessedRequestRow.get(worldId, key) as
-        | { row_id: number; request_kind: string; correlation_id: string }
+        | {
+          request_kind: string;
+          correlation_id: string;
+          request_hash: string | null;
+          world_time_before: number | null;
+          world_time_after: number | null;
+        }
         | undefined;
       if (!row) return null;
-      const next = getNextProcessedRequestRow.get(worldId, row.row_id) as { correlation_id: string } | undefined;
       return {
         requestKind: row.request_kind,
         correlationId: row.correlation_id,
-        nextCorrelationId: next?.correlation_id ?? null,
+        requestHash: row.request_hash,
+        worldTimeBefore: row.world_time_before,
+        worldTimeAfter: row.world_time_after,
       };
     },
 
@@ -543,6 +563,9 @@ export function createMultiWorldStore(dbPath: string): MultiWorldStore {
               worldId, options.idempotencyKey,
               options.requestKind ?? "command",
               options.correlationId,
+              options.requestHash ?? options.conversationTurn?.requestHash ?? null,
+              options.worldTimeBefore ?? options.conversationTurn?.worldTimeBefore ?? null,
+              options.worldTimeAfter ?? options.conversationTurn?.worldTimeAfter ?? null,
             );
           } catch (insErr: unknown) {
             const msg = String(insErr);
@@ -818,6 +841,7 @@ export function createMultiWorldStore(dbPath: string): MultiWorldStore {
             params.worldId, params.idempotencyKey,
             "acknowledge",
             params.correlationId,
+            null, null, null,
           );
         } catch (insErr: unknown) {
           const msg = String(insErr);

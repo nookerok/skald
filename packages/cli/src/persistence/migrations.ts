@@ -126,7 +126,7 @@ export function migrateV1ToV2(db: SqliteHandle): MigrationResult {
   }
 }
 
-export function validateUserVersion(db: SqliteHandle): "fresh" | "migrate" | "migrateV3" | "migrateV4" | "migrateV5" | "migrateV6" | "migrateV7" | "migrateV8" | "migrateV9" | "migrateV10" | "migrateV11" | "migrateV12" | "migrateV13" | "open" {
+export function validateUserVersion(db: SqliteHandle): "fresh" | "migrate" | "migrateV3" | "migrateV4" | "migrateV5" | "migrateV6" | "migrateV7" | "migrateV8" | "migrateV9" | "migrateV10" | "migrateV11" | "migrateV12" | "migrateV13" | "migrateV14" | "open" {
   const row = db.prepare("PRAGMA user_version").get() as { user_version: number };
   const v = row?.user_version ?? 0;
 
@@ -143,9 +143,41 @@ export function validateUserVersion(db: SqliteHandle): "fresh" | "migrate" | "mi
   if (v === 10) return "migrateV11";
   if (v === 11) return "migrateV12";
   if (v === 12) return "migrateV13";
-  if (v === 13) return "open";
+  if (v === 13) return "migrateV14";
+  if (v === 14) return "open";
 
-  throw new Error(`Unknown PRAGMA user_version=${v}. Expected 0-13.`);
+  throw new Error(`Unknown PRAGMA user_version=${v}. Expected 0-14.`);
+}
+
+/**
+ * Durable command identity for lost-envelope recovery. Store the original
+ * request hash and the exact world-time window atomically with the accepted
+ * command, so a later retry cannot substitute another input and a receipt
+ * cannot absorb events from a later presence acknowledgement or command.
+ * Legacy rows keep NULL and fail closed on tick-only recovery.
+ */
+export function migrateV13ToV14(db: SqliteHandle): void {
+  verifyIntegrity(db);
+  db.exec("BEGIN EXCLUSIVE");
+  try {
+    const columns = db.prepare("PRAGMA table_info(processed_requests)").all() as { name?: string }[];
+    const names = new Set(columns.map((column) => column.name));
+    if (!names.has("request_hash")) {
+      db.exec("ALTER TABLE processed_requests ADD COLUMN request_hash TEXT NULL");
+    }
+    if (!names.has("world_time_before")) {
+      db.exec("ALTER TABLE processed_requests ADD COLUMN world_time_before INTEGER NULL");
+    }
+    if (!names.has("world_time_after")) {
+      db.exec("ALTER TABLE processed_requests ADD COLUMN world_time_after INTEGER NULL");
+    }
+    db.exec("PRAGMA user_version = 14");
+    verifyIntegrity(db);
+    db.exec("COMMIT");
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
 }
 
 /**

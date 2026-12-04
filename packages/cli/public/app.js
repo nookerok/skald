@@ -98,12 +98,25 @@ function stopNarrationRefresh() {
  * «Остаться» must resume the same settlement instead of leaving the composer
  * in `waiting_for_narration` with no live poll.
  */
+function hasUnsettledCommand() {
+  if (!currentWorldId) return false;
+  if (state.command === CMD.TIMEOUT || state.command === CMD.TRANSPORT_FAILED) return true;
+  return readPendingCommand(currentWorldId) !== null;
+}
+
 async function resumeAfterExitStay() {
   if (!currentWorldId || isExitInProgress()) return;
   await refreshJournal();
   if (!currentWorldId || isExitInProgress()) return;
   if (resumeNarration()) return;
   if (recoveringCommand || state.command === CMD.PENDING) return;
+  if (hasUnsettledCommand()) {
+    // The command key is still unresolved, so «Повторить» is the only safe
+    // continuation. Never replace it with a false «Готов».
+    setComposerState(COMPOSER.RETRYABLE_FAILURE);
+    renderShellConnection("error", "Исход прошлого хода пока неизвестен. Повтори его кнопкой «Повторить».");
+    return;
+  }
   setComposerState(COMPOSER.IDLE);
   renderShellConnection("ready", "Готов");
 }
