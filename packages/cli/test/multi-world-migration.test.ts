@@ -49,7 +49,7 @@ describe("multi-world persistence migration", () => {
     store.close();
 
     const reopened = new DatabaseSync(dbPath);
-    expect(reopened.prepare("PRAGMA user_version").get()).toEqual({ user_version: 14 });
+    expect(reopened.prepare("PRAGMA user_version").get()).toEqual({ user_version: 15 });
     expect(reopened.prepare("PRAGMA integrity_check").get()).toEqual({ integrity_check: "ok" });
     // observer_checkpoints must exist after the chained v3→v4 migration
     const tables = reopened.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='observer_checkpoints'").all() as { name: string }[];
@@ -66,6 +66,10 @@ describe("multi-world persistence migration", () => {
     expect(processedColumns.some((column) => column.name === "request_hash")).toBe(true);
     expect(processedColumns.some((column) => column.name === "world_time_before")).toBe(true);
     expect(processedColumns.some((column) => column.name === "world_time_after")).toBe(true);
+    expect(processedColumns.some((column) => column.name === "first_event_id")).toBe(true);
+    expect(processedColumns.some((column) => column.name === "last_event_id")).toBe(true);
+    expect(reopened.prepare("SELECT first_event_id, last_event_id FROM processed_requests WHERE idempotency_key = 'legacy-key'").get())
+      .toEqual({ first_event_id: null, last_event_id: null });
     reopened.close();
   });
 
@@ -84,7 +88,7 @@ describe("multi-world persistence migration", () => {
     store.close();
 
     const reopened = new DatabaseSync(dbPath);
-    expect(reopened.prepare("PRAGMA user_version").get()).toEqual({ user_version: 14 });
+    expect(reopened.prepare("PRAGMA user_version").get()).toEqual({ user_version: 15 });
     // world_creation_requests table should exist (verify by reading schema)
     const tables = reopened.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='world_creation_requests'").all() as { name: string }[];
     expect(tables.length).toBe(1);

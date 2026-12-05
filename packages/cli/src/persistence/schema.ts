@@ -1,4 +1,4 @@
-export const USER_VERSION = 14;
+export const USER_VERSION = 15;
 
 export function configureDatabase(db: { exec(sql: string): void }): void {
   db.exec("PRAGMA journal_mode = WAL");

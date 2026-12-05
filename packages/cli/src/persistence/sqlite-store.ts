@@ -5,7 +5,7 @@ const _require = createRequire(import.meta.url);
 import type { DomainEvent } from "@skald/event-bus";
 import type { ObserverCheckpoint, TurnNarration } from "@skald/world";
 import { narrationKey } from "@skald/world";
-import { migrateV10ToV11, migrateV11ToV12, migrateV12ToV13, migrateV13ToV14, migrateV9ToV10 } from "./migrations.js";
+import { migrateV10ToV11, migrateV11ToV12, migrateV12ToV13, migrateV13ToV14, migrateV14ToV15, migrateV9ToV10 } from "./migrations.js";
 import { configureDatabase, execSchemaV9 } from "./schema.js";
 import { migrateV1ToV2, migrateV2ToV3, migrateV3ToV4, migrateV4ToV5, migrateV5ToV6, migrateV6ToV7, migrateV7ToV8, migrateV8ToV9, validateUserVersion, verifyIntegrity } from "./migrations.js";
 import { LEGACY_WORLD_ID, type WorldId, type WorldRecord } from "./types.js";
@@ -38,9 +38,8 @@ export interface MultiWorldStore {
   hasProcessedKey(worldId: WorldId, key: string): boolean;
   /**
    * Durable command identity for lost-envelope recovery. Tick-only commands
-   * (`wait`/`advance`) have no conversation turn, so their correlation id is
-   * the only committed marker that bounds the events they produced. The next
-   * inserted request bounds them from above when a later command already ran.
+   * (`wait`/`advance`) have no conversation turn. Their event IDs bound the
+   * committed batch independently of timestamps or later processed requests.
    */
   getProcessedRequest(
     worldId: WorldId,
@@ -51,6 +50,8 @@ export interface MultiWorldStore {
     requestHash: string | null;
     worldTimeBefore: number | null;
     worldTimeAfter: number | null;
+    firstEventId: string | null;
+    lastEventId: string | null;
   } | null;
   commitBatch(worldId: WorldId, events: readonly DomainEvent[], options?: CommitOptions): void;
   listWorlds(): WorldRecord[];
@@ -329,19 +330,23 @@ export function createMultiWorldStore(dbPath: string): MultiWorldStore {
     migrateV13ToV14(db);
     console.log("[persistence] migrated v13->v14: durable command identity columns added");
   }
+  if ((db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version === 14) {
+    migrateV14ToV15(db);
+    console.log("[persistence] migrated v14->v15: exact command batch boundaries added");
+  }
 
   // Prepared statements
   const loadEvents = db.prepare("SELECT * FROM events WHERE world_id = ? ORDER BY seq ASC");
   const loadKeys = db.prepare("SELECT idempotency_key FROM processed_requests WHERE world_id = ?");
   const checkKey = db.prepare("SELECT 1 FROM processed_requests WHERE world_id = ? AND idempotency_key = ?");
   const getProcessedRequestRow = db.prepare(
-    "SELECT request_kind, correlation_id, request_hash, world_time_before, world_time_after FROM processed_requests WHERE world_id = ? AND idempotency_key = ?",
+    "SELECT request_kind, correlation_id, request_hash, world_time_before, world_time_after, first_event_id, last_event_id FROM processed_requests WHERE world_id = ? AND idempotency_key = ?",
   );
   const insertEvent = db.prepare(
     "INSERT INTO events (world_id, event_id, type, schema_version, payload_json, timestamp, causation_id, correlation_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
   );
   const insertKey = db.prepare(
-    "INSERT INTO processed_requests (world_id, idempotency_key, request_kind, correlation_id, request_hash, world_time_before, world_time_after) VALUES (?, ?, ?, ?, ?, ?, ?)",
+    "INSERT INTO processed_requests (world_id, idempotency_key, request_kind, correlation_id, request_hash, world_time_before, world_time_after, first_event_id, last_event_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
   );
   const updateLastPlayed = db.prepare(
     "UPDATE worlds SET last_played_at = ? WHERE world_id = ?",
@@ -525,6 +530,8 @@ export function createMultiWorldStore(dbPath: string): MultiWorldStore {
           request_hash: string | null;
           world_time_before: number | null;
           world_time_after: number | null;
+          first_event_id: string | null;
+          last_event_id: string | null;
         }
         | undefined;
       if (!row) return null;
@@ -534,6 +541,8 @@ export function createMultiWorldStore(dbPath: string): MultiWorldStore {
         requestHash: row.request_hash,
         worldTimeBefore: row.world_time_before,
         worldTimeAfter: row.world_time_after,
+        firstEventId: row.first_event_id,
+        lastEventId: row.last_event_id,
       };
     },
 
@@ -566,6 +575,8 @@ export function createMultiWorldStore(dbPath: string): MultiWorldStore {
               options.requestHash ?? options.conversationTurn?.requestHash ?? null,
               options.worldTimeBefore ?? options.conversationTurn?.worldTimeBefore ?? null,
               options.worldTimeAfter ?? options.conversationTurn?.worldTimeAfter ?? null,
+              events[0]?.eventId ?? null,
+              events.at(-1)?.eventId ?? null,
             );
           } catch (insErr: unknown) {
             const msg = String(insErr);
@@ -841,7 +852,7 @@ export function createMultiWorldStore(dbPath: string): MultiWorldStore {
             params.worldId, params.idempotencyKey,
             "acknowledge",
             params.correlationId,
-            null, null, null,
+            null, null, null, null, null,
           );
         } catch (insErr: unknown) {
           const msg = String(insErr);

@@ -1,4 +1,58 @@
-# Receipt identity, exact tick bounds and timeout retry (2026-12-04, local 2efe8ed, push/deploy BLOCKED)
+# v15 release candidate: queued key ownership and Pi egress blocker (2026-12-05)
+
+- Commit the exact candidate from `skald-first5`; the original dirty P3
+  workspaces are out of scope. The v15 Event Log boundary and Stay changes below
+  now include a regression for concurrent inquiry and /wait on the same key.
+  The queue rechecks ownership before either path can write a result; the
+  losing request leaves no ConversationTurn and the winning receipt remains
+  readable. A historical 409 for an already committed tick is not a proven
+  refusal; expose it as an unavailable receipt without changing stored rows.
+- Orange Pi read-only target preflight PASS (LAN health 200, five SSH
+  identities match). Deployed SHA at preflight: `0b55372`. GitHub from WSL
+  works on the standard transport, but **Pi egress is blocked**: both GitHub
+  HTTPS and npm registry time out under `nooker`; routing selects
+  `awg-nl` in table 4242. This is separate from the LAN check. No VPN,
+  production database, active worlds or systemd change was made to diagnose it.
+- Before running the updater, restore the existing Pi egress and verify
+  `git -C /home/nooker/skald ls-remote --exit-code origin refs/heads/main`
+  and `curl -fsSI --max-time 8 https://registry.npmjs.org/` as `nooker`.
+  Require the published SHA, a new checked pre-migration backup paired with
+  the old SHA, then verify v15, health, scratch-world API and NTFS QA.
+
+# Receipt event identity and exact Stay recovery (2026-12-05, pre-release notes)
+
+- Release worktree `/home/nook/workspaces/skald-first5`, branch
+  `first-five-minutes`, base `7b9a05d` (code `2efe8ed`). The dirty
+  `skald`/P3 work was not modified. No commit, push or deploy in this pass.
+- SQLite v15 keeps the first/last committed event IDs with the request in the
+  existing transaction. World time is display metadata, not a batch boundary.
+  Recovery excludes later zero-time events; wrong inputs (including invalid
+  input) and different HTTP routes cannot claim the accepted key. Saved
+  envelopes retain a public state DTO. Unverifiable old reconstructed tick
+  receipts fail closed; no Event Log or receipt backfill.
+- Stay is scoped to the current world and command generation. An unresolved
+  send retains same-key retry. A paused narration keeps its exact receipt
+  target even if journal hydration failed and can settle once without a new
+  command POST.
+- Full `npm run validate`: PASS, 271 files, 3533 passed / 1 skipped.
+  Live browser (NTFS), real ready narration and human acceptance are NOT RUN
+  on these local changes.
+- Verified GitHub read access using an invocation-only WSL OpenSSH
+  `ProxyCommand`: Windows Node TCP stdio to `ssh.github.com:443`, with the
+  existing GitHub host pin, alias identity, and strict host-key checking.
+  `git ls-remote` returned `origin/main = 01da7e1ad96795f987fde4eb32b84075cdd843c9`.
+  Direct WSL SSH to GitHub:22 and :443 timed out. No remote/config/keys changed.
+- Orange Pi `192.168.0.5:22` and `:3000` were unreachable from Windows;
+  canonical WSL SSH also timed out. Restore LAN first and run
+  `packages/cli/deploy/preflight-orange-pi.sh` before any release mutations.
+  Then approve the commit/push/deploy of the new diff, not of `2efe8ed` alone.
+  Preserve the previous SHA plus verified pre-migration SQLite backup; an
+  older binary cannot open schema v15. After updater verify exact SHA, schema
+  and health, then scoped smoke on a scratch world, live intent/narration and
+  a separate NTFS job. A repeat 503 still blocks ready narration and deploy
+  acceptance; do not loop updater just to recheck the provider.
+
+# Receipt identity, tick time bounds and timeout retry (2026-12-04, superseded local candidate 2efe8ed)
 
 - `2efe8ed` closes the four findings from the a402307 review:
   - `processed_requests` now stores the original `request_hash` and exact

@@ -143,19 +143,19 @@ function error(code: string, message: string, statusCode = 400): JsonResponse {
  * leak.
  */
 function projectStoredReceiptBody(body: Record<string, unknown>): Record<string, unknown> {
-  const state = body["state"];
-  if (!state || typeof state !== "object" || Array.isArray(state)) return body;
+  const { state, ...safeBody } = body;
+  if (!state || typeof state !== "object" || Array.isArray(state)) return safeBody;
   const record = state as Record<string, unknown>;
   if (typeof record["worldTime"] !== "number" || typeof record["eventNumber"] !== "number"
-    || typeof record["lastActionTick"] !== "number") return body;
+    || typeof record["lastActionTick"] !== "number") return safeBody;
   return {
-    ...body,
-    state: {
+    ...safeBody,
+    state: toPlayerFacingState({
       worldTime: record["worldTime"],
       eventNumber: record["eventNumber"],
       lastActionTick: record["lastActionTick"],
       routerAvailable: record["routerAvailable"] === true,
-    },
+    }),
   };
 }
 
@@ -195,20 +195,60 @@ function persistReadSideTurn(
  * Unified idempotent replay (plan_9 §5): one service for every world-scoped
  * mutating handler. A saved envelope short-circuits before the gateway,
  * rules, and narration scheduling; a reused key with a different request
- * hash is a conflict. Keys recorded before envelopes existed (no row) fall
- * through to the legacy per-path guards, whose answers are then recorded.
+ * hash is a conflict. A committed identity outranks a missing envelope and
+ * prevents a conflicting retry from being parsed or finalized under its key.
  */
-function checkCommandReplay(runtime: WorldRuntime, idempotencyKey: string, requestHash: string): JsonResponse | null {
+function checkCommandReplay(
+  runtime: WorldRuntime,
+  idempotencyKey: string,
+  requestHash: string,
+  legacyWait?: { hash: string; acceptingWait: boolean },
+): JsonResponse | null {
+  const processed = runtime.store.getProcessedRequest(runtime.worldId, idempotencyKey);
   const row = runtime.store.getCommandReplay(runtime.worldId, idempotencyKey);
+  const authoritativeHash = processed?.requestHash;
+  // Old /wait envelopes used the same hash space as /command. Allow that
+  // historical spelling only for a saved wait without a ConversationTurn.
+  const legacyWaitReceipt = legacyWait && row?.requestHash === legacyWait.hash
+    && processed?.requestKind === "wait" && !runtime.store.getConversationTurn(runtime.worldId, idempotencyKey);
+  if (legacyWaitReceipt && !legacyWait.acceptingWait) return commandKeyConflict();
+  const lookupHash = legacyWaitReceipt ? legacyWait.hash : requestHash;
+  if (authoritativeHash != null && authoritativeHash !== lookupHash) return commandKeyConflict();
   if (!row) return recoverLostEnvelope(runtime, idempotencyKey, requestHash);
-  if (row.requestHash !== requestHash) return error("idempotency_conflict", "duplicate idempotencyKey", 409);
+  if (authoritativeHash != null && row.requestHash !== authoritativeHash) return committedReceiptUnavailable();
+  if (row.requestHash !== lookupHash) return commandKeyConflict();
   const payload = projectStoredReceiptBody(JSON.parse(row.responseBody) as Record<string, unknown>);
+  if (unverifiableTickReplay(runtime, idempotencyKey, processed, row.statusCode, payload)) return committedReceiptUnavailable();
   emitCommandOutcome(
     runtime.diagnostics,
     readOnlyCommandDiagnostics({ worldTime: runtime.projection.getSnapshot().time, outcome: "replayed" }),
     { phase: "replay", replayed: true },
   );
   return json({ ...payload, replayed: true }, row.statusCode);
+}
+
+function commandKeyConflict(): JsonResponse {
+  return error("idempotency_conflict", "duplicate idempotencyKey", 409);
+}
+
+function committedReceiptUnavailable(): JsonResponse {
+  return error("receipt_unavailable", "committed command receipt cannot be reconstructed", 503);
+}
+
+function unverifiableTickReplay(
+  runtime: WorldRuntime,
+  key: string,
+  processed: ReturnType<WorldRuntime["store"]["getProcessedRequest"]>,
+  statusCode: number,
+  body: Record<string, unknown>,
+): boolean {
+  // Previously reconstructed tick receipts may have used later events.
+  // An old refusal could also have been pinned after a successful tick.
+  // Neither is a proven outcome; ordinary successful envelopes still replay.
+  return processed?.requestKind === "wait"
+    && (statusCode < 200 || statusCode >= 300
+      || (body["recovered"] === true && (!processed.firstEventId || !processed.lastEventId)))
+    && !runtime.store.getConversationTurn(runtime.worldId, key);
 }
 
 /**
@@ -229,7 +269,7 @@ function recoverLostEnvelope(runtime: WorldRuntime, idempotencyKey: string, requ
   const turn = runtime.store.getConversationTurn(runtime.worldId, idempotencyKey);
   let recovered: JsonResponse | null = null;
   if (turn) {
-    if (turn.requestHash !== requestHash) return null;
+    if (turn.requestHash !== requestHash) return commandKeyConflict();
     const status = turn.inputClass === "inquiry" || turn.inputClass === "clarification" || turn.inputClass === "meta"
       ? { status: turn.inputClass }
       : {};
@@ -243,14 +283,13 @@ function recoverLostEnvelope(runtime: WorldRuntime, idempotencyKey: string, requ
   } else {
     // `advance`/`wait` commit TickPassed events and a processed_requests row
     // but deliberately have no conversation replica. The original request hash
-    // and world-time window are stored atomically with that acceptance, so a
+    // and event bounds are stored atomically with that acceptance, so a
     // retry cannot substitute another input and the receipt cannot absorb
     // later presence/command events.
     const processed = runtime.store.getProcessedRequest(runtime.worldId, idempotencyKey);
-    if (!processed || processed.requestKind !== "wait") return null;
-    if (processed.requestHash === null || processed.requestHash !== requestHash) return null;
+    if (processed?.requestKind !== "wait" || processed.requestHash !== requestHash) return commandKeyConflict();
     const tickBody = buildRecoveredTickBody(runtime, idempotencyKey);
-    if (!tickBody) return null;
+    if (!tickBody) return committedReceiptUnavailable();
     recovered = json({ ...tickBody, replayed: true, recovered: true });
   }
   try {
@@ -274,10 +313,14 @@ function buildRecoveredTickBody(runtime: WorldRuntime, idempotencyKey: string): 
   const before = processed.worldTimeBefore;
   const after = processed.worldTimeAfter;
   if (before === null || after === null || !Number.isSafeInteger(before) || !Number.isSafeInteger(after) || after <= before) return null;
+  if (!processed.firstEventId || !processed.lastEventId) return null;
   const events = runtime.bus.query();
-  const committed = events.filter((event) => event.timestamp > before && event.timestamp <= after);
-  if (committed.length === 0) return null;
-  const historical = historicalWorldAt(events, committed[committed.length - 1]!.eventId);
+  const first = events.findIndex((event) => event.eventId === processed.firstEventId);
+  const last = events.findIndex((event) => event.eventId === processed.lastEventId);
+  if (first < 0 || last < first) return null;
+  const committed = events.slice(first, last + 1);
+  const historical = historicalWorldAt(events, processed.lastEventId);
+  if (historical.world.time !== after) return null;
   const presentation = toPlayerFacingPresentation(selectTurnPresentation(committed, historical.world));
   return {
     ok: true,
@@ -384,11 +427,16 @@ function emitReplayFinalizeDiagnostic(runtime: WorldRuntime, idempotencyKey: str
  * and thrown (the request fails 500; the retry recovers via
  * recoverLostEnvelope) instead of being swallowed.
  */
-function recordCommandReplay(runtime: WorldRuntime, idempotencyKey: string, requestHash: string, response: JsonResponse): void {
+function recordCommandReplay(runtime: WorldRuntime, idempotencyKey: string, requestHash: string, response: JsonResponse): JsonResponse {
   // 5xx is retryable, and 409 is a conflicting reuse of an already accepted
   // key. Pinning either would let the conflicting retry overwrite the original
   // command's identity and turn the correct retry into a permanent 409.
-  if (response.statusCode >= 500 || response.statusCode === 409) return;
+  if (response.statusCode >= 500 || response.statusCode === 409) return response;
+  // Another request may have accepted the key while this request awaited
+  // interpretation. Never let a late 400 claim the committed key.
+  const committedHash = runtime.store.getProcessedRequest(runtime.worldId, idempotencyKey)?.requestHash
+    ?? runtime.store.getConversationTurn(runtime.worldId, idempotencyKey)?.requestHash;
+  if (committedHash != null && committedHash !== requestHash) return commandKeyConflict();
   const fail = (): never => {
     emitReplayFinalizeDiagnostic(runtime, idempotencyKey, response.statusCode);
     throw new ReplayEnvelopeError(runtime.worldId, response.statusCode);
@@ -404,7 +452,9 @@ function recordCommandReplay(runtime: WorldRuntime, idempotencyKey: string, requ
   } catch {
     fail();
   }
-  if (!saved || saved.requestHash !== requestHash) fail();
+  if (!saved) fail();
+  if (saved?.requestHash !== requestHash) return commandKeyConflict();
+  return response;
 }
 
 function duplicateConversationResponse(runtime: WorldRuntime, input: string, idempotencyKey: string): JsonResponse | null {
@@ -1244,7 +1294,10 @@ export async function handleWorldCommand(runtime: WorldRuntime, body: unknown): 
     return error("invalid_request", "input required", 400);
 
   const requestHash = conversationRequestHash(input);
-  const replayed = checkCommandReplay(runtime, idempotencyKey, requestHash);
+  const legacyWait = /^wait:(?:[1-9][0-9]?|100)$/u.test(input)
+    ? { hash: requestHash, acceptingWait: false }
+    : undefined;
+  const replayed = checkCommandReplay(runtime, idempotencyKey, requestHash, legacyWait);
   if (replayed) return replayed;
 
   // Director single-flight alone ends when inference settles. A second HTTP
@@ -1269,12 +1322,11 @@ export async function handleWorldCommand(runtime: WorldRuntime, body: unknown): 
 async function executeAndRecordCommand(runtime: WorldRuntime, input: string, idempotencyKey: string, requestHash: string): Promise<JsonResponse> {
   const response = await handleWorldCommandInner(runtime, input, idempotencyKey, requestHash);
   try {
-    recordCommandReplay(runtime, idempotencyKey, requestHash, response);
+    return recordCommandReplay(runtime, idempotencyKey, requestHash, response);
   } catch (err) {
     if (err instanceof ReplayEnvelopeError) return error("internal_error", "replay finalize error", 500);
     throw err;
   }
-  return response;
 }
 
 async function handleWorldCommandInner(runtime: WorldRuntime, input: string, idempotencyKey: string, requestHash: string): Promise<JsonResponse> {
@@ -1283,6 +1335,14 @@ async function handleWorldCommandInner(runtime: WorldRuntime, input: string, ide
   // racing past the check (review: concurrent idempotency).
   const replay = await runtime.queue.enqueue(async () => duplicateConversationResponse(runtime, input, idempotencyKey));
   if (replay) return replay;
+
+  // Interpretation can yield outside the queue, while /wait can claim the
+  // same key without creating a ConversationTurn. Re-check both persisted
+  // identities under the queue immediately before *any* result is written.
+  const accept = (operation: () => Promise<JsonResponse>) => runtime.queue.enqueue(async () =>
+    duplicateConversationResponse(runtime, input, idempotencyKey)
+    ?? checkCommandReplay(runtime, idempotencyKey, requestHash)
+    ?? operation());
 
   let narrationTurn: NarrationTurn | null = null;
   let advanceNarrationTicks: DomainEvent[] | null = null;
@@ -1488,9 +1548,7 @@ async function handleWorldCommandInner(runtime: WorldRuntime, input: string, ide
         } : {}),
       });
     if (interpretation.status === "conversation") {
-      return runtime.queue.enqueue(async () => {
-        const duplicate = duplicateConversationResponse(runtime, input, idempotencyKey);
-        if (duplicate) return duplicate;
+      return accept(async () => {
         const world = runtime.projection.getSnapshot();
         // Network happened outside the queue; stale speech must not survive a
         // scene change, reveal an absent speaker or reuse changed fact IDs.
@@ -1519,7 +1577,7 @@ async function handleWorldCommandInner(runtime: WorldRuntime, input: string, ide
     }
     if (interpretation.status === "inquiry") {
       const inquiryRequest = interpretation.inquiry;
-      return runtime.queue.enqueue(async () => {
+      return accept(async () => {
         const events = runtime.bus.query();
         const world = runtime.projection.getSnapshot();
         const record = runtime.store.getWorldRecord(runtime.worldId);
@@ -1558,7 +1616,7 @@ async function handleWorldCommandInner(runtime: WorldRuntime, input: string, ide
     pendingClarificationSeq = snapshot.conversation.pendingClarification?.turnSeq ?? null;
     if (interpretation.status === "clarification") {
       const relation = interpretation.relation ?? null;
-      return runtime.queue.enqueue(async () => withClarificationConversation(
+      return accept(async () => withClarificationConversation(
         runtime,
         input,
         idempotencyKey,
@@ -1572,7 +1630,7 @@ async function handleWorldCommandInner(runtime: WorldRuntime, input: string, ide
       ));
     }
     if (interpretation.status === "unsupported" || interpretation.status === "unavailable") {
-      return runtime.queue.enqueue(async () => withClarificationConversation(runtime, input, idempotencyKey, json({ ok: true, status: "clarification", question: interpretation.message, options: [{ optionId: "rephrase", label: "Уточнить намерение" }] })));
+      return accept(async () => withClarificationConversation(runtime, input, idempotencyKey, json({ ok: true, status: "clarification", question: interpretation.message, options: [{ optionId: "rephrase", label: "Уточнить намерение" }] })));
     }
     if (interpretation.status === "deterministic") {
       resolvedIntent = interpretation.intent;
@@ -1586,7 +1644,7 @@ async function handleWorldCommandInner(runtime: WorldRuntime, input: string, ide
     }
   }
 
-  const response = await runtime.queue.enqueue(async () => {
+  const response = await accept(async () => {
     try {
       if (journeyContinue) {
         return respondToOnlineTick(runtime, input, idempotencyKey, (turn) => {
@@ -1938,23 +1996,29 @@ export function handleWorldCommandReceipt(runtime: WorldRuntime, url: URL): Json
   if (key.length < 1 || key.length > 128) return error("invalid_request", "key must be 1-128 chars", 400);
   const replay = runtime.store.getCommandReplay(runtime.worldId, key);
   const turn = runtime.store.getConversationTurn(runtime.worldId, key);
+  const processed = runtime.store.getProcessedRequest(runtime.worldId, key);
   if (!replay && !turn) {
     // The envelope write can fail after a tick-only command committed. Its
     // receipt is still derivable from processed_requests and the event log.
     const recovered = buildRecoveredTickBody(runtime, key);
-    if (!recovered) return error("receipt_not_found", "command receipt not found", 404);
+    if (!recovered) return processed?.requestKind === "wait"
+      ? committedReceiptUnavailable()
+      : error("receipt_not_found", "command receipt not found", 404);
     return json({ ok: true, receipt: { statusCode: 200, body: { ...recovered, recovered: true } } });
   }
 
   let statusCode = 200;
   let body: Record<string, unknown> = { ok: true };
   if (replay) {
+    const authoritativeHash = turn?.requestHash ?? processed?.requestHash;
+    if (authoritativeHash != null && replay.requestHash !== authoritativeHash) return committedReceiptUnavailable();
     try {
       const parsed = JSON.parse(replay.responseBody) as unknown;
       if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
         return error("receipt_invalid", "stored command receipt is not an object", 500);
       }
       body = projectStoredReceiptBody(parsed as Record<string, unknown>);
+      if (unverifiableTickReplay(runtime, key, processed, replay.statusCode, body)) return committedReceiptUnavailable();
       statusCode = replay.statusCode;
     } catch {
       return error("receipt_invalid", "stored command receipt is invalid", 500);
@@ -2062,23 +2126,31 @@ export async function handleWorldWait(runtime: WorldRuntime, body: unknown): Pro
   const n = typeof count === "number" ? count : 1;
   if (!Number.isSafeInteger(n) || n < 1 || n > 100) return error("invalid_request", "count must be integer 1-100");
 
-  const requestHash = conversationRequestHash(`wait:${n}`);
-  const replayed = checkCommandReplay(runtime, idempotencyKey, requestHash);
+  const requestHash = createHash("sha256").update(JSON.stringify({ operation: "wait", count: n })).digest("hex");
+  const replayed = checkCommandReplay(runtime, idempotencyKey, requestHash, {
+    hash: conversationRequestHash(`wait:${n}`),
+    acceptingWait: true,
+  });
   if (replayed) return replayed;
 
   const response = await handleWorldWaitInner(runtime, n, idempotencyKey, requestHash);
   try {
-    recordCommandReplay(runtime, idempotencyKey, requestHash, response);
+    return recordCommandReplay(runtime, idempotencyKey, requestHash, response);
   } catch (err) {
     if (err instanceof ReplayEnvelopeError) return error("internal_error", "replay finalize error", 500);
     throw err;
   }
-  return response;
 }
 
 async function handleWorldWaitInner(runtime: WorldRuntime, n: number, idempotencyKey: string, requestHash: string): Promise<JsonResponse> {
   return runtime.queue.enqueue(async () => {
     try {
+      if (runtime.store.getConversationTurn(runtime.worldId, idempotencyKey)) return commandKeyConflict();
+      const replay = checkCommandReplay(runtime, idempotencyKey, requestHash, {
+        hash: conversationRequestHash(`wait:${n}`),
+        acceptingWait: true,
+      });
+      if (replay) return replay;
       const timeBeforeWait = runtime.projection.getSnapshot().time;
       const result = await runTicksForRuntime(runtime, n, idempotencyKey, { playerOffline: false }, requestHash);
       if ("type" in result && (result as IdempotencyReject).type === "IdempotencyReject")

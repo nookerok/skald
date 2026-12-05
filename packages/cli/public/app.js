@@ -43,8 +43,11 @@ const narrationPoll = createNarrationPoll({
   onStopped: ({ sessionId, status }) => {
     const owner = narrationOwner;
     if (!owner || owner.sessionId !== sessionId) return;
+    // Pausing is not settlement. Keep the exact receipt target even when
+    // the bounded journal has never included it.
+    if (status === "paused" || isExitInProgress()) return;
     narrationOwner = null;
-    if (currentWorldId !== owner.worldId || isExitInProgress()) return;
+    if (currentWorldId !== owner.worldId) return;
     if (status !== "ready") {
       // A terminal failure (including an unreachable journal) still has a
       // complete authoritative fallback. Release only the exact held reply.
@@ -62,9 +65,11 @@ const narrationPoll = createNarrationPoll({
 });
 
 async function narrationPollTick({ worldId, targetWorldTime, targetNarrationHandle }) {
-  if (currentWorldId !== worldId || isExitInProgress()) return "unavailable";
+  if (currentWorldId !== worldId) return "unavailable";
+  if (isExitInProgress()) return "paused";
   const data = await refreshJournal();
-  if (currentWorldId !== worldId || isExitInProgress()) return "unavailable";
+  if (currentWorldId !== worldId) return "unavailable";
+  if (isExitInProgress()) return "paused";
   if (!data) return "pending";
   // Read-side answers (inquiry/meta) carry narration on the conversation
   // turn, not the event journal, so poll both collections.
@@ -77,8 +82,10 @@ async function narrationPollTick({ worldId, targetWorldTime, targetNarrationHand
 function scheduleNarrationRefresh(target) {
   if (!target || !currentWorldId) return false;
   const { targetWorldTime, targetNarrationHandle } = target;
+  if (narrationPoll.isActive() && narrationOwner?.worldId === currentWorldId
+      && narrationOwner.targetNarrationHandle === targetNarrationHandle) return true;
   const session = narrationPoll.start(narrationPollTick, { worldId: currentWorldId, targetWorldTime, targetNarrationHandle });
-  narrationOwner = { sessionId: session.generation, worldId: currentWorldId, targetNarrationHandle };
+  narrationOwner = { sessionId: session.generation, worldId: currentWorldId, targetWorldTime, targetNarrationHandle };
   setComposerState(COMPOSER.WAITING_FOR_NARRATION);
   return true;
 }
@@ -98,25 +105,23 @@ function stopNarrationRefresh() {
  * «Остаться» must resume the same settlement instead of leaving the composer
  * in `waiting_for_narration` with no live poll.
  */
-function hasUnsettledCommand() {
-  if (!currentWorldId) return false;
-  if (state.command === CMD.TIMEOUT || state.command === CMD.TRANSPORT_FAILED) return true;
-  return readPendingCommand(currentWorldId) !== null;
-}
-
-async function resumeAfterExitStay() {
-  if (!currentWorldId || isExitInProgress()) return;
+async function resumeAfterExitStay(worldId) {
+  const generation = commandGeneration;
+  const isCurrent = () => worldId === currentWorldId && generation === commandGeneration
+    && interactionReady && !isExitInProgress();
+  if (!worldId || !isCurrent()) return;
   await refreshJournal();
-  if (!currentWorldId || isExitInProgress()) return;
-  if (resumeNarration()) return;
-  if (recoveringCommand || state.command === CMD.PENDING) return;
-  if (hasUnsettledCommand()) {
+  if (!isCurrent() || recoveringCommand || state.command === CMD.PENDING) return;
+  if (state.command === CMD.TIMEOUT || state.command === CMD.TRANSPORT_FAILED || readPendingCommand(worldId)) {
     // The command key is still unresolved, so «Повторить» is the only safe
     // continuation. Never replace it with a false «Готов».
     setComposerState(COMPOSER.RETRYABLE_FAILURE);
     renderShellConnection("error", "Исход прошлого хода пока неизвестен. Повтори его кнопкой «Повторить».");
     return;
   }
+  if (resumeNarration(narrationOwner)) return;
+  narrationPoll.stop();
+  narrationOwner = null;
   setComposerState(COMPOSER.IDLE);
   renderShellConnection("ready", "Готов");
 }
@@ -625,7 +630,7 @@ function bindGlobal() {
     interactionReady = false;
     window.location.hash = "#/menu";
   });
-  window.addEventListener("skald:exit-stay", () => { void resumeAfterExitStay(); });
+  window.addEventListener("skald:exit-stay", (event) => { void resumeAfterExitStay(event.detail?.worldId); });
   window.addEventListener("skald:return-to-world", (event) => {
     const worldId = event.detail?.worldId;
     if (worldId) window.location.hash = "#/world/" + worldId + "/return";

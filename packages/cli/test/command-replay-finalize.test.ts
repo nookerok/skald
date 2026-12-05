@@ -14,6 +14,7 @@ import { tmpdir } from "node:os";
 import { buildBootstrapEvents } from "@skald/world";
 import type { DomainEvent } from "@skald/event-bus";
 import { createMultiWorldStore } from "../src/persistence/sqlite-store.js";
+import { conversationRequestHash } from "../src/conversation/builder.js";
 import { WorldRuntimeManager } from "../src/runtime/world-runtime-manager.js";
 import { handleWorldCommand, handleWorldCommandReceipt, handleWorldWait } from "../src/http/world-handlers.js";
 import type { WorldRuntime } from "../src/runtime/world-runtime-manager.js";
@@ -135,13 +136,18 @@ describe("replay finalize contract", () => {
         requestHash: expect.any(String),
         worldTimeBefore: 0,
         worldTimeAfter: 2,
+        firstEventId: expect.any(String),
+        lastEventId: expect.any(String),
       });
       const timeAfterAdvance = runtime.projection.getSnapshot().time;
+      const eventNumberAfterAdvance = runtime.projection.getSnapshot().eventNumber;
 
       // A different input with the same key must not harvest the original
       // command's receipt and pin its own hash.
       const substituted = await handleWorldCommand(runtime, { input: "wait", idempotencyKey: "rk-advance" });
       expect(substituted.statusCode).toBe(409);
+      const invalid = await handleWorldCommand(runtime, { input: "advance 0", idempotencyKey: "rk-advance" });
+      expect(invalid.statusCode).toBe(409);
       expect(store.getCommandReplay(worldId, "rk-advance")).toBeNull();
       expect(runtime.projection.getSnapshot().time).toBe(timeAfterAdvance);
 
@@ -158,6 +164,11 @@ describe("replay finalize contract", () => {
         lastPresenceEventNumber: runtime.projection.getSnapshot().eventNumber,
         beliefRevision: 1,
       });
+      // Zero-time commands can append events at the last tick of advance.
+      const stop = await handleWorldCommand(runtime, { input: "остановиться", idempotencyKey: "rk-stop" });
+      expect(stop.statusCode).toBe(200);
+      expect(runtime.projection.getSnapshot().time).toBe(timeAfterAdvance);
+      expect(runtime.projection.getSnapshot().eventNumber).toBeGreaterThan(eventNumberAfterAdvance);
       const later = await handleWorldWait(runtime, { count: 3, idempotencyKey: "rk-later" });
       expect(later.statusCode).toBe(200);
       expect(runtime.projection.getSnapshot().time).toBe(5);
@@ -168,7 +179,7 @@ describe("replay finalize contract", () => {
       const advanceReceiptBody = JSON.parse(advanceReceipt.body);
       expect(advanceReceiptBody.receipt.body.state).toEqual({
         worldTime: 2,
-        eventNumber: expect.any(Number),
+        eventNumber: eventNumberAfterAdvance,
         lastActionTick: expect.any(Number),
         routerAvailable: false,
       });
@@ -202,6 +213,9 @@ describe("replay finalize contract", () => {
 
       const wrongTick = await handleWorldCommand(runtime, { input: "advance 2", idempotencyKey: "rk-wait" });
       expect(wrongTick.statusCode).toBe(409);
+      const wrongRoute = await handleWorldCommand(runtime, { input: "wait:2", idempotencyKey: "rk-wait" });
+      expect(wrongRoute.statusCode).toBe(409);
+      expect(store.getCommandReplay(worldId, "rk-wait")).toBeNull();
 
       const receipt = handleWorldCommandReceipt(runtime, new URL(`http://127.0.0.1/api/worlds/${worldId}/command-receipt?key=rk-wait`));
       expect(receipt.statusCode).toBe(200);
@@ -221,6 +235,90 @@ describe("replay finalize contract", () => {
       expect(runtime.projection.getSnapshot().time).toBe(timeAfterWait);
       expect(runtime.bus.query()).toHaveLength(eventsAfterWait);
       expect(runtime.narration.pendingCount()).toBe(0);
+
+      // A completed legacy /wait receipt is still valid for the original
+      // route; a literal /command input must not adopt that legacy hash.
+      store.commitBatch(worldId, [], {
+        idempotencyKey: "rk-legacy",
+        requestKind: "wait",
+        correlationId: "wait-1",
+      });
+      store.saveCommandReplay(worldId, "rk-legacy", conversationRequestHash("wait:2"), 200, '{"ok":true}');
+      const legacyWrong = await handleWorldCommand(runtime, { input: "wait:2", idempotencyKey: "rk-legacy" });
+      expect(legacyWrong.statusCode).toBe(409);
+      const legacyReplay = await handleWorldWait(runtime, { count: 2, idempotencyKey: "rk-legacy" });
+      expect(legacyReplay.statusCode).toBe(200);
+      expect(JSON.parse(legacyReplay.body)).toMatchObject({ ok: true, replayed: true });
+
+      store.commitBatch(worldId, [], {
+        idempotencyKey: "rk-legacy-guessed",
+        requestKind: "wait",
+        correlationId: "wait-1",
+      });
+      store.saveCommandReplay(worldId, "rk-legacy-guessed", conversationRequestHash("wait:2"), 200, '{"ok":true,"recovered":true}');
+      const guessed = handleWorldCommandReceipt(runtime, new URL("http://127.0.0.1/api/worlds/replay-ticks/command-receipt?key=rk-legacy-guessed"));
+      expect(guessed.statusCode).toBe(503);
+      expect((await handleWorldWait(runtime, { count: 2, idempotencyKey: "rk-legacy-guessed" })).statusCode).toBe(503);
+      store.commitBatch(worldId, [], {
+        idempotencyKey: "rk-legacy-false-conflict", requestKind: "wait", correlationId: "wait-1",
+      });
+      store.saveCommandReplay(worldId, "rk-legacy-false-conflict", conversationRequestHash("wait:2"), 409, '{"ok":false}');
+      const falseConflict = handleWorldCommandReceipt(runtime, new URL("http://127.0.0.1/api/worlds/replay-ticks/command-receipt?key=rk-legacy-false-conflict"));
+      expect(falseConflict.statusCode).toBe(503);
+      expect((await handleWorldWait(runtime, { count: 2, idempotencyKey: "rk-legacy-false-conflict" })).statusCode).toBe(503);
+      expect(runtime.bus.query()).toHaveLength(eventsAfterWait);
+    } finally {
+      store.close();
+    }
+  });
+
+  it("keeps the wait receipt authoritative over a concurrent conflicting inquiry", async () => {
+    const store = createMultiWorldStore(":memory:");
+    try {
+      const worldId = "replay-wait-inquiry-conflict";
+      store.createWorld({
+        worldId,
+        idempotencyKey: `create-${worldId}`,
+        requestHash: `hash-${worldId}`,
+        saveLabel: "Replay wait/inquiry conflict",
+        characterName: "Tester",
+        characterPresetId: "wanderer",
+        worldTemplateId: "living_region",
+        characterWound: "none",
+        characterPromise: "observe",
+        characterPrinciple: "care",
+        characterProfileVersion: 1,
+        bootstrapEvents: buildBootstrapEvents("living_region"),
+      });
+      const runtime = await new WorldRuntimeManager(store, null, (() => {}) as never).get(worldId);
+      const idempotencyKey = "rk-wait-inquiry-conflict";
+      const timeBefore = runtime.projection.getSnapshot().time;
+
+      // The inquiry starts first but yields while collecting its context.
+      // Wait commits before the inquiry reaches its read-side write.
+      const [inquiry, wait] = await Promise.all([
+        handleWorldCommand(runtime, { input: "Где я?", idempotencyKey }),
+        handleWorldWait(runtime, { count: 2, idempotencyKey }),
+      ]);
+      expect(wait.statusCode).toBe(200);
+      expect(inquiry.statusCode).toBe(409);
+      expect(store.getConversationTurn(worldId, idempotencyKey)).toBeNull();
+      expect(runtime.projection.getSnapshot().time).toBe(timeBefore + 2);
+
+      const eventCount = runtime.bus.query().length;
+      const receipt = handleWorldCommandReceipt(runtime, new URL(
+        `http://127.0.0.1/api/worlds/${worldId}/command-receipt?key=${idempotencyKey}`,
+      ));
+      expect(receipt.statusCode).toBe(200);
+      expect(JSON.parse(receipt.body).receipt).toMatchObject({
+        statusCode: 200,
+        body: { ok: true, state: { worldTime: timeBefore + 2 } },
+      });
+      const retry = await handleWorldWait(runtime, { count: 2, idempotencyKey });
+      expect(retry.statusCode).toBe(200);
+      expect(JSON.parse(retry.body)).toMatchObject({ ok: true, replayed: true });
+      expect(runtime.projection.getSnapshot().time).toBe(timeBefore + 2);
+      expect(runtime.bus.query()).toHaveLength(eventCount);
     } finally {
       store.close();
     }

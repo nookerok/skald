@@ -274,13 +274,45 @@ describe("player-side reply publication", () => {
 
     browser.exitInProgress = false;
     browser.journal.mockResolvedValue({ turns: [ready], conversationTurns: [conversationTurn] });
-    windowListeners.get("skald:exit-stay")();
+    windowListeners.get("skald:exit-stay")({ detail: { worldId: "fixture" } });
     await vi.advanceTimersByTimeAsync(0);
     expect(browser.composer).toHaveBeenLastCalledWith("idle");
     expect(browser.status).toHaveBeenLastCalledWith("ready", "Готов");
   });
 
-  it("keeps same-key retry available when Stay follows a send timeout", async () => {
+  it.each(["ready", "watchdog"])("resumes the exact receipt without a journal row after Stay (%s)", async (outcome) => {
+    await import("../public/app.js");
+    await vi.advanceTimersByTimeAsync(0);
+    const submit = browser.handle("Осматриваю двор");
+    await vi.advanceTimersByTimeAsync(200);
+    await submit;
+    expect(browser.hold).toHaveBeenCalledWith(conversationTurn, masterTurn);
+    expect(browser.composer).toHaveBeenLastCalledWith("waiting_for_narration");
+
+    // The durable receipt exists, but its journal row was never hydrated.
+    browser.journal.mockResolvedValue(undefined);
+    browser.exitInProgress = true;
+    await vi.advanceTimersByTimeAsync(4000);
+    browser.exitInProgress = false;
+    windowListeners.get("skald:exit-stay")({ detail: { worldId: "fixture" } });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(browser.composer).toHaveBeenLastCalledWith("waiting_for_narration");
+    expect(browser.release).not.toHaveBeenCalled();
+
+    if (outcome === "ready") {
+      browser.journal.mockResolvedValue({ turns: [ready], conversationTurns: [] });
+      await vi.advanceTimersByTimeAsync(4000);
+      expect(browser.release).not.toHaveBeenCalled();
+    } else {
+      await vi.advanceTimersByTimeAsync(160000);
+      expect(browser.release).toHaveBeenCalledTimes(1);
+      expect(browser.release).toHaveBeenCalledWith(pending.narrationHandle);
+    }
+    expect(browser.composer).toHaveBeenLastCalledWith("idle");
+    expect(browser.send).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps same-key retry after Stay and a send timeout despite another pending narration", async () => {
     const { readPendingCommand } = await import("../public/pending-command.js");
     let rejectSend;
     browser.send.mockImplementationOnce(() => new Promise((_, reject) => { rejectSend = reject; }));
@@ -296,11 +328,53 @@ describe("player-side reply publication", () => {
     expect(readPendingCommand("fixture")?.idempotencyKey).toBe("same-key");
 
     browser.exitInProgress = false;
-    windowListeners.get("skald:exit-stay")();
+    browser.journal.mockResolvedValueOnce({ turns: [pending], conversationTurns: [] });
+    windowListeners.get("skald:exit-stay")({ detail: { worldId: "fixture" } });
     await vi.advanceTimersByTimeAsync(0);
+    expect(browser.composer).toHaveBeenLastCalledWith("retryable_failure");
+    browser.journal.mockResolvedValue({ turns: [ready], conversationTurns: [] });
+    await vi.advanceTimersByTimeAsync(4000);
     expect(browser.composer).toHaveBeenLastCalledWith("retryable_failure");
     expect(readPendingCommand("fixture")?.idempotencyKey).toBe("same-key");
     expect(browser.send).toHaveBeenCalledTimes(1);
+    browser.retry();
+    await vi.advanceTimersByTimeAsync(200);
+    expect(browser.send).toHaveBeenNthCalledWith(2, "Осмотреться", "same-key");
+  });
+
+  it("ignores Stay for a world that is no longer open", async () => {
+    await import("../public/app.js");
+    await vi.advanceTimersByTimeAsync(0);
+    browser.journal.mockClear();
+    browser.status.mockClear();
+    windowListeners.get("skald:exit-stay")({ detail: { worldId: "old-fixture" } });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(browser.journal).not.toHaveBeenCalled();
+    expect(browser.status).not.toHaveBeenCalled();
+  });
+
+  it.each(["world switch", "same-world reconnect"])("discards a late Stay refresh after %s", async (change) => {
+    await import("../public/app.js");
+    await vi.advanceTimersByTimeAsync(0);
+    let finishStay;
+    browser.journal.mockImplementationOnce(() => new Promise((resolve) => { finishStay = resolve; }));
+    windowListeners.get("skald:exit-stay")({ detail: { worldId: "fixture" } });
+    expect(finishStay).toBeTypeOf("function");
+
+    browser.fetchShell.mockResolvedValueOnce({ body: null });
+    if (change === "world switch") {
+      window.location.hash = "#/world/second-fixture";
+      await windowListeners.get("hashchange")();
+    } else {
+      await windowListeners.get("skald:retry-connect")();
+    }
+    expect(browser.status).toHaveBeenLastCalledWith("error", "Нет связи");
+    browser.composer.mockClear();
+    browser.status.mockClear();
+    finishStay({ turns: [pending], conversationTurns: [] });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(browser.composer).not.toHaveBeenCalled();
+    expect(browser.status).not.toHaveBeenCalled();
   });
 
   it("allows only explicit same-key retry after bounded uncertainty and holds the key on a 5xx", async () => {
