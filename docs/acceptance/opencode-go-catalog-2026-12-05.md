@@ -62,6 +62,27 @@ and found the GLM pin on the second 200. The same daemon returned
 request. This rules out a missing config file and confirms the cutover
 blocker on the exact candidate, not just the preceding adapter.
 
+## Synthetic wire-cap acceptance
+
+The opt-in `scripts/opencode-wire-cap-probe.mjs` uses OpenCode 2.4.5 with
+fresh XDG state, a fake credential and an OpenAI-compatible loopback
+upstream. It never uses the production Go credential. A local `generate`
+hook sets the output budget; a separate `http.request` hook checks the
+serialized request before it can reach the mock. The request guard denies
+unrecognized targets and a second send from the same transient session.
+
+| Fixture | Mock POSTs | Result |
+|---|---:|---|
+| Correct cap | 1 | Received `max_completion_tokens: 512`; returned the marker |
+| Absent cap | 0 | Blocked before send |
+| 513 tokens | 0 | Blocked before send |
+| Mock returns 503 | 1 | First send bounded at 512, second send blocked |
+
+This proves capability on the binary and the mock transport only. Before
+shipping a production guard, test the actual native Go request shape and
+prove that a missing or inactive guard cannot allow a real upstream send.
+Do not treat `/api/plugin` activity or a catalogue limit as that proof.
+
 ```text
 beam-contributor
 claude-haiku-5-5
