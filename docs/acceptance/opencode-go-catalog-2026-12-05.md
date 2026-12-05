@@ -52,6 +52,16 @@ enforcement. Before cutover, verify the outbound token bound against an
 isolated test endpoint and both live routes under an approved model and budget.
 The production launcher, model pin, database and Skald service were not changed.
 
+The exact release code `3c3e4a9d304a531d70c3bd28fffbff9045fab75a` was
+then cloned and installed under a private Pi staging directory with
+`@opencode/client@2.4.5`. Its own prewarm retried a 200/empty catalogue
+and found the GLM pin on the second 200. The same daemon returned
+32,768/512 for that pin in the normalized `/api/config`, but
+1,000,000/131,072 in `/api/model`. The adapter ended at
+`model_selection`; the diagnostic allowed no session or generation
+request. This rules out a missing config file and confirms the cutover
+blocker on the exact candidate, not just the preceding adapter.
+
 ```text
 beam-contributor
 claude-haiku-5-5
