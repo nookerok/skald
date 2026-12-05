@@ -1,4 +1,28 @@
-# v15 release candidate: queued key ownership and Pi egress blocker (2026-12-05)
+# OpenCode Server 2.4.5 release candidate (2026-12-05)
+
+- Base and current production at preparation: `0f4af5d`. Pi GitHub release
+  API and npm registry reachable; LAN health 200; Skald service and all three
+  timers active. The older v15 egress blocker below is historical.
+- Candidate pins the official 2.4.5 CLI and SDK together, keeps private
+  OpenCode state scoped by version, and retries partial cold catalogues
+  within a bounded read-only retry budget without moving the model pin.
+- [Account catalogue snapshot](docs/acceptance/opencode-go-catalog-2026-12-05.md):
+  37 listed IDs; paid monthly Go allowance exhausted until 13 December
+  21:25:57 Europe/Moscow. The free Contributor candidate has not passed
+  model-backed mixed-turn interpretation and is not a production substitute.
+- Full local validation PASS: 271 files, 3537 passed / 1 skipped. ARM64
+  archive SHA-256 matched the official release, and the isolated Pi binary
+  reported 2.4.5. Cold catalogue reads returned 200 with no entries, then the
+  exact pins appeared, but both reported 131,072 output tokens rather than
+  the configured 512. The adapter refused before generation. See the
+  catalogue snapshot for hashes and the exact boundary check.
+- Production cutover **BLOCKED**. Prove an enforced outbound token bound
+  on transient generation and obtain a working live route for both
+  categories under an approved model and budget. Then ship the matching
+  SDK/CLI bundle via the normal verified backup and updater checks. Do not
+  run the production updater to probe quota or relax the cap to pass prewarm.
+
+# v15 release candidate: queued key ownership and Pi egress blocker (2026-12-05, historical)
 
 - Commit the exact candidate from `skald-first5`; the original dirty P3
   workspaces are out of scope. The v15 Event Log boundary and Stay changes below

@@ -33,6 +33,7 @@ import {
   OPENCODE_SERVER_PORT_ENV,
   OPENCODE_SERVER_PROVIDER_ID,
   OPENCODE_SERVER_STATE_DIR_ENV,
+  OPENCODE_SERVER_VERSION,
 } from "../runtime/opencode-server-provider.js";
 import { createOpenCodeGenerationBudget, openCodeRequestDelta } from "./opencode-live-budget.js";
 import { readOpenCodePaidBudgetLedger, reserveOpenCodePaidBudget } from "./opencode-paid-budget-ledger.js";
@@ -277,7 +278,7 @@ const providerSelection = {
   primaryModel: process.env[OPENCODE_SERVER_MODEL_ENV] ?? null,
   productionConfig: { enabled: productionServerEnabled, primaryModel: productionModel },
   acceptanceModelOverride: acceptanceModel !== productionModel,
-  expectedVersion: "2.3.0",
+  expectedVersion: OPENCODE_SERVER_VERSION,
   paidPrimaryAllowed: process.env["SKALD_OPENCODE_SERVER_ALLOW_PAID_PRIMARY"] === "1",
   fallbackDisabledForAcceptance: true,
   serverEndpoint: "http://127.0.0.1:" + opencodePort,

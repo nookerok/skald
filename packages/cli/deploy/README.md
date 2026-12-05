@@ -127,7 +127,12 @@ backup; installer: before units/scripts/agent go in). After changing
 ### OpenCode v2 Server primary transport
 
 The server transport uses the official `@opencode/client` SDK pinned to
-OpenCode **2.3.0** and binds its private server to `127.0.0.1:4097`. The
+OpenCode **2.4.5** and binds its private server to `127.0.0.1:4097`. Verify the
+[official release asset SHA-256](https://github.com/anomalyco/opencode/releases/expanded_assets/v2.4.5)
+and stage the binary separately before replacing the launcher. Deploy the SDK
+and executable as one versioned pair. OpenCode HOME and XDG state are
+version-scoped under the dedicated state root; keep the previous binary and
+its state intact until the new release passes live acceptance. The
 installed `/home/nooker/bin/opencode` launcher is expected on the service
 `PATH`; `SKALD_OPENCODE_BIN` can pin that exact path. The transport is off
 unless all three primary settings are present:
@@ -161,6 +166,10 @@ location. Failed cleanup turns the generation into a provider failure rather
 than silently retaining server-side conversation state. Tool permissions are
 denied both in the isolated OpenCode config and on the session; the adapter
 does not call prompt, shell, filesystem, MCP or plugin APIs.
+
+Startup verification retries a partial catalogue that does not yet include
+the exact pinned model, within the same bounded catalogue retry budget. It
+never substitutes a different model or retries generation.
 
 Provider concurrency defaults to two, has a hard maximum of four and a
 bounded queue of eight; caller cancellation is propagated and does not

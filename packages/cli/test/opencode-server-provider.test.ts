@@ -27,6 +27,7 @@ import {
   OPENCODE_SERVER_MAX_OUTPUT_TOKENS,
   OPENCODE_SERVER_ENABLE_ENV,
   OPENCODE_SERVER_MODEL_ENV,
+  OPENCODE_SERVER_VERSION,
   OpenCodeServerProvider,
   type OpenCodeServerTransport,
 } from "../src/runtime/opencode-server-provider.js";
@@ -58,6 +59,8 @@ async function startFakeServer(options?: {
   readonly createSessionStatus?: number;
   readonly sessionModel?: string;
   readonly modelUnavailableCount?: number;
+  readonly modelMissingCount?: number;
+  readonly version?: string;
   readonly modelUnavailableFromRead?: number;
   readonly errorEnvelope?: Record<string, unknown>;
   readonly modelRetryAfter?: string;
@@ -81,7 +84,7 @@ async function startFakeServer(options?: {
       });
       response.setHeader("content-type", "application/json");
       if (path === "/api/info") {
-        response.end(JSON.stringify({ version: "2.3.0", pid: 123, urls: [], paths: { tmp: "/tmp" } }));
+        response.end(JSON.stringify({ version: options?.version ?? OPENCODE_SERVER_VERSION, pid: 123, urls: [], paths: { tmp: "/tmp" } }));
         return;
       }
       if (path === "/api/model") {
@@ -107,7 +110,7 @@ async function startFakeServer(options?: {
           limit: { context: 32_768, output: 512 },
           type: "chat",
         };
-        const data: ModelInfo[] = [model];
+        const data: ModelInfo[] = modelReads <= (options?.modelMissingCount ?? 0) ? [] : [model];
         if (options?.fallbackModelPrice !== undefined) {
           data.push({
             ...model,
@@ -488,7 +491,7 @@ describe("OpenCode Server provider", () => {
         ? JSON.parse(init.body) as Record<string, unknown>
         : input instanceof Request ? await input.clone().json() as Record<string, unknown> : {};
       paths.push(path);
-      if (path === "/api/info") return new Response(JSON.stringify({ version: "2.3.0" }), { headers: { "content-type": "application/json" } });
+      if (path === "/api/info") return new Response(JSON.stringify({ version: OPENCODE_SERVER_VERSION }), { headers: { "content-type": "application/json" } });
       if (path === "/api/model") return new Response(JSON.stringify({ data: [model] }), { headers: { "content-type": "application/json" } });
       if (path === "/api/session" && method === "POST") {
         return new Response(JSON.stringify({ data: { id: requestBody.id, title: "test" } }), { headers: { "content-type": "application/json" } });
@@ -516,13 +519,19 @@ describe("OpenCode Server provider", () => {
     try {
       await expect(instance.chatCandidate("narrate", candidate, [{ role: "user", content: "probe" }]))
         .resolves.toMatchObject({ text: "Изолированный ответ." });
+      const versionDir = join(stateDir, "v" + OPENCODE_SERVER_VERSION);
       expect(observedSpawn).toMatchObject({
         command: "/home/nooker/bin/opencode",
         args: ["serve", "--hostname", "127.0.0.1", "--port", "49371"],
-        cwd: join(stateDir, "workdir"),
+        cwd: join(versionDir, "workdir"),
+        env: {
+          HOME: join(versionDir, "home"),
+          XDG_DATA_HOME: join(versionDir, "data"),
+          XDG_STATE_HOME: join(versionDir, "state"),
+        },
       });
       const configHome = observedSpawn?.env.XDG_CONFIG_HOME ?? "";
-      const configRoot = join(stateDir, "config") + "/";
+      const configRoot = join(versionDir, "config") + "/";
       expect(configHome.startsWith(configRoot)).toBe(true);
       expect(configHome.slice(configRoot.length)).toMatch(/^[a-f0-9]{64}$/u);
       expect(Object.keys(observedSpawn?.env ?? {}).sort()).toEqual([
@@ -638,6 +647,39 @@ describe("OpenCode Server provider", () => {
         .rejects.toMatchObject({ httpStatus: 429, retryAfterMsParsed: 60_000, retryable: false });
       expect(server.requests.filter((request) => request.path === "/api/model")).toHaveLength(4);
       expect(generationRequests(server)).toHaveLength(1);
+    } finally { await instance.close(); }
+  });
+
+  it("waits for the pinned model on bounded partial catalogue reads", async () => {
+    const server = await startFakeServer({ modelMissingCount: 2, fallbackModelPrice: 0 });
+    servers.push(server);
+    const instance = provider(server.url, { random: () => 0.5 });
+    try {
+      await expect(instance.chatCandidate("narrate", candidate, [{ role: "user", content: "probe" }]))
+        .resolves.toMatchObject({ model: candidate.model });
+      expect(server.requests.filter((request) => request.path === "/api/model")).toHaveLength(3);
+      expect(generationRequests(server)).toHaveLength(1);
+    } finally { await instance.close(); }
+  });
+
+  it("does not generate for another available model when the pin never appears", async () => {
+    const server = await startFakeServer({ modelMissingCount: 10, fallbackModelPrice: 0 });
+    servers.push(server);
+    const instance = provider(server.url, { random: () => 0.5 });
+    try {
+      await expect(instance.prewarm(5_000)).rejects.toMatchObject({ phase: "model_selection" });
+      expect(server.requests.filter((request) => request.path === "/api/model")).toHaveLength(4);
+      expect(generationRequests(server)).toHaveLength(0);
+    } finally { await instance.close(); }
+  });
+
+  it("rejects an old server before reading models or sending prompts", async () => {
+    const server = await startFakeServer({ version: "2.3.0" });
+    servers.push(server);
+    const instance = provider(server.url);
+    try {
+      await expect(instance.prewarm(5_000)).rejects.toThrow();
+      expect(server.requests.map((request) => request.path)).toEqual(["/api/info"]);
     } finally { await instance.close(); }
   });
 

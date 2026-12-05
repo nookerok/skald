@@ -33,7 +33,7 @@ export const OPENCODE_SERVER_MAX_CONCURRENCY_ENV = "SKALD_OPENCODE_SERVER_MAX_CO
 /** Optional dedicated state directory for the isolated OpenCode process. */
 export const OPENCODE_SERVER_STATE_DIR_ENV = "SKALD_OPENCODE_SERVER_STATE_DIR";
 /** Expected server release installed on the Orange Pi. */
-export const OPENCODE_SERVER_VERSION = "2.3.0";
+export const OPENCODE_SERVER_VERSION = "2.4.5";
 /** Default local server port, separate from OpenCode's normal 4096 service. */
 export const OPENCODE_SERVER_DEFAULT_PORT = 4097;
 /** Maximum serialized Skald messages sent to OpenCode. */
@@ -748,8 +748,11 @@ export class OpenCodeServerProvider extends OpenCodeRunProvider {
     if (!this.transport.baseUrl) {
       const stateDir = resolve(this.transport.stateDir ?? process.env[OPENCODE_SERVER_STATE_DIR_ENV]
         ?? join(dirname(resolve(process.env.SKALD_DB_PATH ?? "/home/nooker/skald-data/events.sqlite")), "opencode-server"));
-      const home = join(stateDir, "home");
-      const configRoot = join(stateDir, "config");
+      // Session databases are internal to OpenCode, not part of Skald's Event Log.
+      // A newer daemon must not migrate the state required by a previous release.
+      const versionDir = join(stateDir, "v" + OPENCODE_SERVER_VERSION);
+      const home = join(versionDir, "home");
+      const configRoot = join(versionDir, "config");
       const configText = isolatedOpenCodeConfig(
         this.model, this.fallbackModel, this.maxContextTokens, this.maxOutputTokens,
       );
@@ -758,11 +761,11 @@ export class OpenCodeServerProvider extends OpenCodeRunProvider {
       // changed prompt or model creates a new isolated XDG config path rather
       // than failing on or overwriting the previous release's config.
       const config = join(configRoot, configDigest);
-      const data = join(stateDir, "data");
-      const cache = join(stateDir, "cache");
-      const state = join(stateDir, "state");
-      const tmp = join(stateDir, "tmp");
-      const workdir = join(stateDir, "workdir");
+      const data = join(versionDir, "data");
+      const cache = join(versionDir, "cache");
+      const state = join(versionDir, "state");
+      const tmp = join(versionDir, "tmp");
+      const workdir = join(versionDir, "workdir");
       for (const directory of [home, config, data, cache, state, tmp, workdir]) mkdirSync(directory, { recursive: true, mode: 0o700 });
       const binary = this.transport.binary ?? process.env.SKALD_OPENCODE_BIN ?? OPENCODE_RUN_DEFAULT_BINARY;
       // Do not use Service.ensure here: the SDK helper inherits process.env
@@ -834,9 +837,16 @@ export class OpenCodeServerProvider extends OpenCodeRunProvider {
     if (verifiedUntil !== undefined) this.verifiedModelUntil.delete(cacheKey);
 
     // /api/info can be healthy while provider/plugin metadata is still loading.
-    // Retry only transient read-only catalogue failures with bounded exponential
-    // backoff and jitter. Respect a longer upstream Retry-After by failing closed
-    // instead of retrying early. Generation is never retried here.
+    // OpenCode 2.4 may also return 200 before the pinned model is registered.
+    // Retry transient reads or absence of that exact model, never generation.
+    // Respect a longer upstream Retry-After instead of retrying early.
+    const matchesPin = (entry: ModelInfo) => entry.providerID === ref.providerID && entry.modelID === ref.id;
+    const backoffMs = (attempt: number) => {
+      const randomValue = this.transport.random?.() ?? Math.random();
+      const safeRandom = Number.isFinite(randomValue) ? Math.max(0, Math.min(1, randomValue)) : 0.5;
+      const base = Math.min(1_000, OPENCODE_MODEL_CATALOG_RETRY_BASE_MS * (2 ** attempt));
+      return Math.min(OPENCODE_MODEL_CATALOG_RETRY_MAX_DELAY_MS, Math.round(base * (0.5 + safeRandom)));
+    };
     let listing: { data: readonly ModelInfo[] } | undefined;
     for (let attempt = 0; attempt < OPENCODE_MODEL_CATALOG_MAX_ATTEMPTS; attempt += 1) {
       const request = abortAfter(Math.min(timeoutMs, 10_000), signal);
@@ -845,7 +855,8 @@ export class OpenCodeServerProvider extends OpenCodeRunProvider {
         if (context) delete context.httpError;
         listing = await client.model.list({ types: ["chat"] }, { signal: request.signal });
         if (context) delete context.httpError;
-        break;
+        if (listing.data.some(matchesPin) || attempt + 1 >= OPENCODE_MODEL_CATALOG_MAX_ATTEMPTS) break;
+        await delay(backoffMs(attempt), undefined, signal ? { signal } : undefined);
       } catch (error) {
         const httpError = this.requestContext.getStore()?.httpError;
         const errorRecord = typeof error === "object" && error !== null ? error as Record<string, unknown> : {};
@@ -863,20 +874,14 @@ export class OpenCodeServerProvider extends OpenCodeRunProvider {
         if (upstreamDelay !== undefined
           && (!Number.isSafeInteger(upstreamDelay) || upstreamDelay < 0
             || upstreamDelay > OPENCODE_MODEL_CATALOG_RETRY_AFTER_MAX_MS)) throw error;
-        const randomValue = this.transport.random?.() ?? Math.random();
-        const safeRandom = Number.isFinite(randomValue) ? Math.max(0, Math.min(1, randomValue)) : 0.5;
-        const backoffBase = Math.min(1_000, OPENCODE_MODEL_CATALOG_RETRY_BASE_MS * (2 ** attempt));
-        const retryDelayMs = upstreamDelay ?? Math.min(
-          OPENCODE_MODEL_CATALOG_RETRY_MAX_DELAY_MS,
-          Math.round(backoffBase * (0.5 + safeRandom)),
-        );
+        const retryDelayMs = upstreamDelay ?? backoffMs(attempt);
         await delay(retryDelayMs, undefined, signal ? { signal } : undefined);
       } finally {
         request.dispose();
       }
     }
     if (!listing) throw new Error("OpenCode model catalogue was unavailable after bounded retries");
-    const model = listing.data.find((entry) => entry.providerID === ref.providerID && entry.modelID === ref.id);
+    const model = listing.data.find(matchesPin);
     if (!model || !isPermittedChatModel(model, allowPaid)
       || !Number.isSafeInteger(model.limit?.output) || model.limit.output < 1 || model.limit.output > this.maxOutputTokens
       || !Number.isSafeInteger(model.limit?.context) || model.limit.context < 1 || model.limit.context > this.maxContextTokens) {
