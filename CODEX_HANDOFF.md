@@ -1,3 +1,40 @@
+# Readiness narrator scene probe (2026-12-06, deployed a65aefa)
+
+- `a65aefa` replaces the narrate `SKALD_PROBE_OK` marker with one synthetic
+  closed-fact scene (`Ворота остались закрыты` mandatory; the cause is
+  unknown). The probe uses `buildAllowedAnswerMessages` +
+  `verifyAllowedNarration(..., { exactFacts: true })`; one bounded
+  `chatCandidate` request per candidate (narrate maxTokens 256). Interpret,
+  gameplay prompts, catalogue discovery and the strict
+  ready/degraded/playable contract are unchanged.
+- Probe failures now carry a sanitized `category` (`empty_response`,
+  `invalid_json`, `schema_validation`, `fact_contract`, `model_selection`,
+  `provider_error`), actual provider/model, latency, and safe provider or
+  contract code. Stored reports contain no prompt, raw response or credential.
+- Regressions: valid scene without marker, empty, broken JSON, missing
+  mandatory, hallucination, model substitution, timeout/401/429/503, cache
+  read without a provider call, and a read-only HTTP probe with unchanged
+  Event Log/time.
+- Full `npm run validate`: PASS, 271 files, 3538 passed / 1 skipped.
+- Deployed via the installed updater as `nooker`: `0f4af5d..a65aefa`.
+  Pre-update backup
+  `/home/nooker/skald-data/backups/backup-0f4af5dfda08cc7fa62a1185607245ca44bd5c4c-pre-update-20261206-232855.sqlite`
+  (82M, SHA-256
+  `c5e8c490a2e3d74be743409f6dc191f851885fd3cc5883af80e77ba3e31033d2`,
+  `integrity_check = ok`). Updater RC 0; AI gate **degraded but playable**.
+- Fresh Pi probe: `interpret:ok`, `narrate:ok` on
+  `opencode-go/glm-5.3-flash`, `playable:true`, status `degraded` (one
+  candidate per route). Live intent/narration contract PASS; current world
+  stayed `worldTime=10/eventNumber=143`.
+- Scratch gameplay acceptance: one `осмотреться` turn produced a ready
+  model narration (`used_fallback=0`, model
+  `opencode-go/glm-5.3-flash`) agreeing with the engine result. Scratch world
+  `world-ac7f8c8b-fbe3-4c98-8dc0-027b5a85dc8e` was archived afterwards;
+  `/api/continue` restored to `world-c85d9b5a-55c7-4fc8-b642-c6e6c41e946b`.
+- Browser visual QA and human acceptance on this readiness patch are NOT RUN;
+  the previous browser evidence belongs to the preceding code shape, not to
+  the narrator probe.
+
 # v15 release candidate: queued key ownership and Pi egress blocker (2026-12-05)
 
 - Commit the exact candidate from `skald-first5`; the original dirty P3
