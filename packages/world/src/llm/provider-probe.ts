@@ -3,19 +3,37 @@ import { LLM_CONFIG, criticalRouteConfigIssues } from "./config.js";
 import type { Category, ChatMessage, ProviderId, RouteCandidate } from "./types.js";
 import type { ModelRouter } from "./router.js";
 import type { LiveModelSelectionReport } from "./catalog.js";
+import { buildAllowedAnswerMessages, verifyAllowedNarration } from "../narrative-llm.js";
+import type { AllowedNarrativeFacts } from "../allowed-narrative-facts.js";
 
 export type AIProbeRoute = "interpret" | "narrate";
 export type RouteProbeStatus = "ok" | "failed" | "misconfigured" | "unavailable";
+
+/** Sanitized reason for a route probe, safe to expose in readiness reports. */
+export type RouteProbeCategory =
+  | "ok"
+  | "configuration"
+  | "empty_response"
+  | "invalid_json"
+  | "schema_validation"
+  | "fact_contract"
+  | "model_selection"
+  | "provider_error";
 
 export interface RouteProbeResult {
   readonly route: AIProbeRoute;
   readonly provider: ProviderId;
   readonly model: string;
   readonly status: RouteProbeStatus;
+  readonly category: RouteProbeCategory;
   readonly phase: string;
   readonly latencyMs: number;
   readonly httpStatus?: number;
   readonly providerCode?: string;
+  /** Safe verification reason for a fact-contract rejection. */
+  readonly contractCode?: string;
+  /** Actual model reported by the provider when it differs from the candidate. */
+  readonly actualModel?: string;
 }
 
 export interface AIReadinessReport {
@@ -59,9 +77,55 @@ const INTERPRET_MESSAGES: readonly ChatMessage[] = Object.freeze([
   { role: "user", content: "Return exactly {\"schemaVersion\":1,\"probe\":true}." },
 ]);
 
-const NARRATE_MESSAGES: readonly ChatMessage[] = Object.freeze([
-  { role: "system", content: "Skald readiness probe. Return only the marker and no other text." },
-  { role: "user", content: "Return exactly SKALD_PROBE_OK." },
+/**
+ * One synthetic, save-independent fact package for the narrator probe. The
+ * mandatory engine result is closed; the cause is deliberately unknown. A
+ * valid answer must cite the allowed facts, cover the mandatory result and add
+ * nothing else.
+ */
+const NARRATE_PROBE_FACTS: AllowedNarrativeFacts = Object.freeze({
+  question: null,
+  facts: Object.freeze([
+    Object.freeze({
+      ref: "f1",
+      content: "Ворота остались закрыты.",
+      provenance: "observation" as const,
+      assertion: "observed" as const,
+      temporal: "now" as const,
+      available: true,
+    }),
+    Object.freeze({
+      ref: "f2",
+      content: "Кто запер ворота, неизвестно.",
+      provenance: "hypothesis" as const,
+      assertion: "inferred" as const,
+      temporal: "now" as const,
+      available: true,
+    }),
+  ]),
+  mandatory: Object.freeze(["Ворота остались закрыты."]),
+  continuations: Object.freeze([]),
+  gaps: Object.freeze([]),
+  coverageComplete: true,
+});
+
+const NARRATE_MESSAGES: readonly ChatMessage[] = buildAllowedAnswerMessages(NARRATE_PROBE_FACTS, { exactFacts: true });
+const NARRATE_PROBE_MAX_TOKENS = 256;
+const SAFE_MODEL_ID_RE = /^[a-zA-Z0-9_.:/-]{1,160}$/;
+const SAFE_CONTRACT_CODES: ReadonlySet<string> = new Set([
+  "invalid_json",
+  "empty_narration",
+  "internal_reference",
+  "missing_claims",
+  "invalid_claim",
+  "unknown_ref",
+  "invalid_assertion",
+  "class_upgrade",
+  "fact_mismatch",
+  "negation_mismatch",
+  "undeclared_content",
+  "claim_not_in_narration",
+  "missing_mandatory",
 ]);
 
 function safeProviderCode(value: unknown): string | undefined {
@@ -69,15 +133,70 @@ function safeProviderCode(value: unknown): string | undefined {
   return PROVIDER_CODE_RE.test(value) ? value : undefined;
 }
 
-function errorFailure(error: unknown): { phase?: string; httpStatus?: number; providerCode?: string } {
+function safeModelId(value: unknown): string | undefined {
+  return typeof value === "string" && SAFE_MODEL_ID_RE.test(value) ? value : undefined;
+}
+
+function safeProviderId(value: unknown): ProviderId | undefined {
+  return typeof value === "string" && Object.prototype.hasOwnProperty.call(LLM_CONFIG.providers, value)
+    ? value as ProviderId
+    : undefined;
+}
+
+function safeContractCode(value: unknown): string | undefined {
+  return typeof value === "string" && SAFE_CONTRACT_CODES.has(value) ? value : undefined;
+}
+
+function baseResult(
+  route: AIProbeRoute,
+  candidate: RouteCandidate,
+  status: RouteProbeStatus,
+  category: RouteProbeCategory,
+  phase: string,
+  startedAt: number,
+): RouteProbeResult {
+  return {
+    route,
+    provider: candidate.provider,
+    model: candidate.model,
+    status,
+    category,
+    phase,
+    latencyMs: Math.round(performance.now() - startedAt),
+  };
+}
+
+function errorFailure(error: unknown): {
+  phase?: string;
+  httpStatus?: number;
+  providerCode?: string;
+  provider?: ProviderId;
+  model?: string;
+} {
   if (!error || typeof error !== "object") return {};
-  const value = error as { failure?: unknown; details?: unknown; phase?: unknown; httpStatus?: unknown; providerCode?: unknown };
+  const value = error as {
+    failure?: unknown;
+    details?: unknown;
+    phase?: unknown;
+    httpStatus?: unknown;
+    providerCode?: unknown;
+    provider?: unknown;
+    model?: unknown;
+  };
   const nested = value.failure && typeof value.failure === "object" ? value.failure as Record<string, unknown> :
     value.details && typeof value.details === "object" ? value.details as Record<string, unknown> : value as Record<string, unknown>;
   const httpStatus = typeof nested.httpStatus === "number" && Number.isInteger(nested.httpStatus) ? nested.httpStatus : undefined;
   const phase = typeof nested.phase === "string" && /^[a-z_]{1,48}$/.test(nested.phase) ? nested.phase : undefined;
   const providerCode = safeProviderCode(nested.providerCode);
-  return { ...(phase ? { phase } : {}), ...(httpStatus !== undefined ? { httpStatus } : {}), ...(providerCode ? { providerCode } : {}) };
+  const provider = safeProviderId(nested.provider) ?? safeProviderId(value.provider);
+  const model = safeModelId(nested.model) ?? safeModelId(value.model);
+  return {
+    ...(phase ? { phase } : {}),
+    ...(httpStatus !== undefined ? { httpStatus } : {}),
+    ...(providerCode ? { providerCode } : {}),
+    ...(provider ? { provider } : {}),
+    ...(model ? { model } : {}),
+  };
 }
 
 function routeCandidates(router: ModelRouter, category: AIProbeRoute): readonly RouteCandidate[] {
@@ -111,40 +230,78 @@ function hasProviderKey(router: ModelRouter, provider: ProviderId): boolean {
 async function checkCandidate(router: ModelRouter, route: AIProbeRoute, candidate: RouteCandidate, timeoutMs: number): Promise<RouteProbeResult> {
   const startedAt = performance.now();
   if (!hasProviderKey(router, candidate.provider)) {
-    return { route, provider: candidate.provider, model: candidate.model, status: "misconfigured", phase: "configuration", latencyMs: Math.round(performance.now() - startedAt) };
+    return baseResult(route, candidate, "misconfigured", "configuration", "configuration", startedAt);
   }
+  const messages = route === "interpret" ? INTERPRET_MESSAGES : NARRATE_MESSAGES;
+  const maxTokens = route === "interpret" ? 64 : NARRATE_PROBE_MAX_TOKENS;
   try {
     const exact = router as unknown as {
-      chatCandidate?: (category: Category, candidate: RouteCandidate, messages: readonly ChatMessage[], opts?: { timeoutMs?: number }) => Promise<{ text: string; responseModel?: string }>;
+      chatCandidate?: (
+        category: Category,
+        candidate: RouteCandidate,
+        messages: readonly ChatMessage[],
+        opts?: { timeoutMs?: number; maxTokens?: number; dataClass?: string },
+      ) => Promise<{ text: string; responseModel?: string; provider?: ProviderId }>;
     };
+    // One request per candidate. The narrator probe is a closed-fact scene,
+    // never a free-form "say anything" test.
     const response = typeof exact.chatCandidate === "function"
-      ? await exact.chatCandidate(route, candidate, route === "interpret" ? INTERPRET_MESSAGES : NARRATE_MESSAGES, { timeoutMs })
-      : await router.chatOnce(candidate.model, route === "interpret" ? INTERPRET_MESSAGES : NARRATE_MESSAGES, { provider: candidate.provider, maxTokens: route === "interpret" ? 64 : 16, timeoutMs });
+      ? await exact.chatCandidate(route, candidate, messages, {
+        timeoutMs,
+        maxTokens,
+        ...(route === "narrate" ? { dataClass: "project_context" } : {}),
+      })
+      : await router.chatOnce(candidate.model, messages, {
+        provider: candidate.provider,
+        maxTokens,
+        timeoutMs,
+        ...(route === "narrate" ? { category: "narrate" } : {}),
+      });
     const text = typeof response?.text === "string" ? response.text.trim() : "";
-    if (!text) return { route, provider: candidate.provider, model: candidate.model, status: "failed", phase: "response_shape", latencyMs: Math.round(performance.now() - startedAt) };
-    if (typeof response?.responseModel === "string" && response.responseModel.length > 0 && response.responseModel !== candidate.model) {
-      return { route, provider: candidate.provider, model: candidate.model, status: "failed", phase: "model_selection", latencyMs: Math.round(performance.now() - startedAt) };
+    const provider = safeProviderId((response as { provider?: ProviderId } | undefined)?.provider) ?? candidate.provider;
+    const actualModel = safeModelId(response?.responseModel);
+    const withActual = {
+      ...baseResult(route, candidate, "failed", "empty_response", "response_shape", startedAt),
+      provider,
+      ...(actualModel ? { actualModel } : {}),
+    };
+    if (!text) return withActual;
+    if (actualModel && actualModel !== candidate.model) {
+      return { ...withActual, category: "model_selection", phase: "model_selection" };
     }
     if (route === "interpret") {
       let parsed: unknown;
       try { parsed = JSON.parse(text); } catch {
-        return { route, provider: candidate.provider, model: candidate.model, status: "failed", phase: "response_decode", latencyMs: Math.round(performance.now() - startedAt) };
+        return { ...withActual, category: "invalid_json", phase: "response_decode" };
       }
       const valid = parsed !== null && typeof parsed === "object" && (parsed as Record<string, unknown>).schemaVersion === 1 && (parsed as Record<string, unknown>).probe === true;
-      if (!valid) return { route, provider: candidate.provider, model: candidate.model, status: "failed", phase: "schema_validation", latencyMs: Math.round(performance.now() - startedAt) };
-    } else if (text !== "SKALD_PROBE_OK") {
-      return { route, provider: candidate.provider, model: candidate.model, status: "failed", phase: "response_shape", latencyMs: Math.round(performance.now() - startedAt) };
+      if (!valid) return { ...withActual, category: "schema_validation", phase: "schema_validation" };
+      return { ...withActual, status: "ok", category: "ok", phase: "response_shape" };
     }
-    return { route, provider: candidate.provider, model: candidate.model, status: "ok", phase: "response_shape", latencyMs: Math.round(performance.now() - startedAt) };
+
+    const verification = verifyAllowedNarration(text, NARRATE_PROBE_FACTS, { exactFacts: true });
+    if (!verification.ok) {
+      const contractCode = safeContractCode(verification.reason);
+      const category: RouteProbeCategory = contractCode === "invalid_json"
+        ? "invalid_json"
+        : contractCode === "empty_narration"
+          ? "empty_response"
+          : "fact_contract";
+      return {
+        ...withActual,
+        category,
+        phase: category === "invalid_json" ? "response_decode" : "response_shape",
+        ...(contractCode ? { contractCode } : {}),
+      };
+    }
+    return { ...withActual, status: "ok", category: "ok", phase: "response_shape" };
   } catch (error) {
     const failure = errorFailure(error);
+    const result = baseResult(route, candidate, "failed", "provider_error", failure.phase ?? "request", startedAt);
     return {
-      route,
-      provider: candidate.provider,
-      model: candidate.model,
-      status: "failed",
-      phase: failure.phase ?? "request",
-      latencyMs: Math.round(performance.now() - startedAt),
+      ...result,
+      ...(failure.provider ? { provider: failure.provider } : {}),
+      ...(failure.model ? { actualModel: failure.model } : {}),
       ...(failure.httpStatus !== undefined ? { httpStatus: failure.httpStatus } : {}),
       ...(failure.providerCode ? { providerCode: failure.providerCode } : {}),
     };
@@ -191,6 +348,7 @@ export async function probeAIReadiness(router: ModelRouter | null, options?: {
     outcome: string;
     provider: string;
     model: string;
+    probeCategory: RouteProbeCategory;
     phase: string;
     attempt: number;
     durationMs: number;
@@ -198,6 +356,8 @@ export async function probeAIReadiness(router: ModelRouter | null, options?: {
     priority: "interactive";
     httpStatus?: number;
     providerCode?: string;
+    contractCode?: string;
+    actualModel?: string;
     correlationId?: string;
   }) => void;
   correlationId?: string;
@@ -236,6 +396,7 @@ export async function probeAIReadiness(router: ModelRouter | null, options?: {
           outcome: result.status,
           provider: result.provider,
           model: result.model,
+          probeCategory: result.category,
           phase: result.phase,
           attempt: 1,
           durationMs: result.latencyMs,
@@ -243,12 +404,22 @@ export async function probeAIReadiness(router: ModelRouter | null, options?: {
           priority: "interactive",
           ...(result.httpStatus !== undefined ? { httpStatus: result.httpStatus } : {}),
           ...(result.providerCode !== undefined ? { providerCode: result.providerCode } : {}),
+          ...(result.contractCode !== undefined ? { contractCode: result.contractCode } : {}),
+          ...(result.actualModel !== undefined ? { actualModel: result.actualModel } : {}),
           ...(options?.correlationId ? { correlationId: options.correlationId } : {}),
         });
       } catch { /* diagnostics are best effort */ }
     }
     if (missing) {
-      routeResults[route].push({ route, provider: candidates[0]?.provider ?? "opencode_zen", model: candidates[0]?.model ?? "", status: "unavailable", phase: "configuration", latencyMs: 0 });
+      routeResults[route].push({
+        route,
+        provider: candidates[0]?.provider ?? "opencode_zen",
+        model: candidates[0]?.model ?? "",
+        status: "unavailable",
+        category: "configuration",
+        phase: "configuration",
+        latencyMs: 0,
+      });
     }
   }
   const all = [...routeResults.interpret, ...routeResults.narrate];

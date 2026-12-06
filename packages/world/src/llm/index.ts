@@ -66,5 +66,5 @@ export {
 } from "./errors.js";
 export type { ProviderFailureContext, ProviderRequestErrorOptions } from "./errors.js";
 export { probeAIReadiness } from "./provider-probe.js";
-export type { AIReadinessReport, AIProbeRoute, RouteProbeResult, RouteProbeStatus } from "./provider-probe.js";
+export type { AIReadinessReport, AIProbeRoute, RouteProbeCategory, RouteProbeResult, RouteProbeStatus } from "./provider-probe.js";
 export type * from "./types.js";

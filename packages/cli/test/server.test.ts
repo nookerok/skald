@@ -11,6 +11,14 @@ import { LLM_CONFIG } from "@skald/world";
 
 let server: Awaited<ReturnType<typeof startServer>> | null = null;
 const dbDir = mkdtempSync(join(tmpdir(), "skald-server-test-"));
+const NARRATE_OK = JSON.stringify({
+  narration: "Ворота остались закрыты. Кто запер ворота, неизвестно.",
+  claims: [
+    { text: "Ворота остались закрыты.", ref: "f1", assertion: "observed" },
+    { text: "Кто запер ворота, неизвестно.", ref: "f2", assertion: "inferred" },
+  ],
+  coveredMandatory: ["Ворота остались закрыты."],
+});
 
 async function api(path: string, opts?: RequestInit) {
   const res = await fetch(`${server!.url}${path}`, {
@@ -313,7 +321,7 @@ describe("HTTP Server", () => {
       configFingerprint: () => "probe-config",
       routeCandidates: (category: "interpret" | "narrate") => LLM_CONFIG.routes[category].candidates.slice(0, 2),
       chatCandidate: vi.fn(async (category: "interpret" | "narrate", candidate: { model: string }) => ({
-        text: category === "interpret" ? '{"schemaVersion":1,"probe":true}' : "SKALD_PROBE_OK",
+        text: category === "interpret" ? '{"schemaVersion":1,"probe":true}' : NARRATE_OK,
         responseModel: candidate.model,
       })),
     };
@@ -364,7 +372,7 @@ describe("HTTP Server", () => {
       configFingerprint: () => "probe-config",
       routeCandidates: (category: "interpret" | "narrate") => LLM_CONFIG.routes[category].candidates.slice(0, 2),
       chatCandidate: vi.fn(async (category: "interpret" | "narrate", candidate: { model: string }) => ({
-        text: category === "interpret" ? '{"schemaVersion":1,"probe":true}' : "SKALD_PROBE_OK",
+        text: category === "interpret" ? '{"schemaVersion":1,"probe":true}' : NARRATE_OK,
         responseModel: candidate.model,
       })),
     };

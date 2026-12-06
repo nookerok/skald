@@ -2,6 +2,15 @@ import { describe, expect, it, vi } from "vitest";
 import { AIReadinessService, AI_READINESS_CACHE_MAX_AGE_MS, AI_READINESS_PROBE_TIMEOUT_MS } from "../src/runtime/ai-readiness.js";
 import { LLM_CONFIG } from "@skald/world";
 
+const NARRATE_OK = JSON.stringify({
+  narration: "Ворота остались закрыты. Кто запер ворота, неизвестно.",
+  claims: [
+    { text: "Ворота остались закрыты.", ref: "f1", assertion: "observed" },
+    { text: "Кто запер ворота, неизвестно.", ref: "f2", assertion: "inferred" },
+  ],
+  coveredMandatory: ["Ворота остались закрыты."],
+});
+
 describe("AIReadinessService", () => {
   it("serializes concurrent probes and returns the cached report during cooldown", async () => {
     let now = 100;
@@ -25,7 +34,7 @@ describe("AIReadinessService", () => {
     expect(router.chatCandidate).toHaveBeenCalledTimes(4);
     expect(resolvers).toHaveLength(4);
     for (let i = 2; i < resolvers.length; i += 1) {
-      resolvers[i]!({ text: "SKALD_PROBE_OK" });
+      resolvers[i]!({ text: NARRATE_OK });
     }
     const firstReport = await first;
     await expect(second).resolves.toEqual(firstReport);
@@ -49,7 +58,7 @@ describe("AIReadinessService", () => {
       configFingerprint: () => fingerprint,
       hasProviderKey: () => true,
       chatCandidate: async (category: "interpret" | "narrate") => ({
-        text: category === "interpret" ? '{"schemaVersion":1,"probe":true}' : "SKALD_PROBE_OK",
+        text: category === "interpret" ? '{"schemaVersion":1,"probe":true}' : NARRATE_OK,
       }),
     } as any;
     const service = new AIReadinessService(router, { now: () => now });
@@ -67,7 +76,7 @@ describe("AIReadinessService", () => {
     // a healthy backup on startup time alone.
     expect(AI_READINESS_PROBE_TIMEOUT_MS).toBe(25_000);
     const chatCandidate = vi.fn(async (category: "interpret" | "narrate", _candidate: unknown, _messages: unknown, _opts: unknown) => ({
-      text: category === "interpret" ? '{"schemaVersion":1,"probe":true}' : "SKALD_PROBE_OK",
+      text: category === "interpret" ? '{"schemaVersion":1,"probe":true}' : NARRATE_OK,
     }));
     const router = {
       routeCandidates: () => [{ provider: "opencode_run", model: "m", protocol: "opencode_run", tier: "catalog_candidate" }],
@@ -78,7 +87,9 @@ describe("AIReadinessService", () => {
     await service.probe();
     expect(chatCandidate).toHaveBeenCalled();
     for (const call of chatCandidate.mock.calls) {
-      expect(call[3]).toEqual({ timeoutMs: AI_READINESS_PROBE_TIMEOUT_MS });
+      const opts = call[3] as { timeoutMs?: number; maxTokens?: number };
+      expect(opts).toMatchObject({ timeoutMs: AI_READINESS_PROBE_TIMEOUT_MS });
+      expect([64, 256]).toContain(opts.maxTokens);
     }
   });
 
@@ -135,7 +146,7 @@ describe("AIReadinessService", () => {
       liveModelSelection: () => liveSelection,
       hasProviderKey: () => true,
       chatCandidate: vi.fn(async (category: "interpret" | "narrate") => ({
-        text: category === "interpret" ? '{"schemaVersion":1,"probe":true}' : "SKALD_PROBE_OK",
+        text: category === "interpret" ? '{"schemaVersion":1,"probe":true}' : NARRATE_OK,
       })),
     } as any;
     const service = new AIReadinessService(router, {

@@ -211,7 +211,7 @@ export {
 } from "./llm/errors.js";
 export type { ProviderFailureContext, ProviderRequestErrorOptions } from "./llm/errors.js";
 export { probeAIReadiness } from "./llm/provider-probe.js";
-export type { AIReadinessReport, AIProbeRoute, RouteProbeResult, RouteProbeStatus } from "./llm/provider-probe.js";
+export type { AIReadinessReport, AIProbeRoute, RouteProbeCategory, RouteProbeResult, RouteProbeStatus } from "./llm/provider-probe.js";
 export type * from "./llm/types.js";
 
 // Iteration 15 — Objects & Locations
